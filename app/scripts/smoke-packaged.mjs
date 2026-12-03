@@ -16,6 +16,9 @@ const ENGINE = path.join(UNPACKED, 'resources', 'engine', 'opencode.exe')
 const HOME = path.join(appDir, '..', '_v2spike', 'packaged-home')
 const PORT = Number(process.env.SMOKE_ENGINE_PORT) || 4096
 const CDP = Number(process.env.REMOTE_DEBUGGING_PORT) || 9333
+// 启动加载界面变体（设计 v1.4 §8.1-11）：SMOKE_SPLASH=1 强制开启 splash（CDP 默认 bypass）。
+// 冒烟 HOME 每次清空 → needsWorkspace 首启路径，文案集合为「正在准备界面…→即将就绪…」。
+const SPLASH_VARIANT = process.env.SMOKE_SPLASH === '1'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 let pass = 0
@@ -42,7 +45,12 @@ async function main() {
   fs.rmSync(HOME, { recursive: true, force: true })
   fs.mkdirSync(HOME, { recursive: true })
   const child = spawn(EXE, [`--remote-debugging-port=${CDP}`], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, XWORK_OPCODE_HOME: HOME },
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: undefined,
+      XWORK_OPCODE_HOME: HOME,
+      ...(SPLASH_VARIANT ? { XWORK_SPLASH: '1', XWORK_LOG_DIR: path.join(HOME, 'logs') } : {})
+    },
     detached: false,
     stdio: ['ignore', 'pipe', 'pipe']
   })
@@ -50,6 +58,51 @@ async function main() {
   child.stdout.on('data', (d) => (log += d))
   child.stderr.on('data', (d) => (log += d))
   console.log('    PID: ' + child.pid)
+
+  if (SPLASH_VARIANT) {
+    console.log('\n=== 2.5 启动加载界面（XWORK_SPLASH=1 变体）===')
+    let splashTarget = null
+    for (let i = 0; i < 40; i++) {
+      try {
+        const ts = await (await fetch(`http://127.0.0.1:${CDP}/json`)).json()
+        splashTarget = ts.find((t) => t.type === 'page' && t.url.includes('splash.html'))
+        if (splashTarget) break
+      } catch {}
+      await sleep(250)
+    }
+    ok(!!splashTarget, 'splash.html target 出现（打包版 splash 生效）')
+    if (splashTarget) {
+      const sws = new WebSocket(splashTarget.webSocketDebuggerUrl)
+      await new Promise((r, j) => { sws.onopen = r; sws.onerror = j })
+      let smid = 0
+      const spend = new Map()
+      sws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && spend.has(m.id)) { spend.get(m.id)(m.result); spend.delete(m.id) } }
+      const sev = (expr) => new Promise((res) => { const id = ++smid; spend.set(id, (r) => res(r.exceptionDetails ? null : r.result?.value)); sws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: expr, awaitPromise: true, returnByValue: true } })) })
+      await sleep(700)
+      const si = await sev(`(() => ({ bg: getComputedStyle(document.body).backgroundColor, imgs: document.querySelectorAll('img').length, name: document.querySelector('.name')?.textContent, status: document.getElementById('status')?.textContent }))()`)
+      ok(si && si.imgs === 0 && si.name === 'XWork', 'splash 无 logo、名称行正确', JSON.stringify(si))
+      // 首启文案集合：轮询直到 splash 消失（淡出交接）
+      const seen = new Set()
+      let gone = false
+      for (let i = 0; i < 80; i++) {
+        const txt = await sev(`document.getElementById('status')?.textContent`).catch(() => null)
+        if (txt) seen.add(txt)
+        await sleep(150)
+        try {
+          const ts = await (await fetch(`http://127.0.0.1:${CDP}/json`)).json()
+          if (!ts.some((t) => t.url.includes('splash.html'))) { gone = true; break }
+        } catch {}
+      }
+      ok(seen.has('正在准备界面…'), '首启初始文案出现（队列 flush 生效）', [...seen].join(' | '))
+      ok(seen.size >= 2 || seen.has('即将就绪…'), '文案发生过更新（splash:status 生效）')
+      ok(gone, 'splash 淡出后关闭（target 消失）')
+      try {
+        const logText = fs.readFileSync(path.join(HOME, 'logs', 'main.log'), 'utf8')
+        ok(/revealed reason=ready/.test(logText), 'revealed reason=ready 日志（XWORK_LOG_DIR 隔离）')
+      } catch { ok(false, 'revealed 日志可读') }
+      sws.close()
+    }
+  }
 
   // 等引擎就绪（打包应用用 XWORK_OPCODE_HOME 派生密码）
   const pwd = serverPasswordFor(HOME)
@@ -78,7 +131,9 @@ async function main() {
   for (let i = 0; i < 20; i++) {
     try {
       const targets = await (await fetch(`http://127.0.0.1:${CDP}/json`)).json()
-      page = targets.find((t) => t.type === 'page' && !/devtools/i.test(t.url))
+      page = SPLASH_VARIANT
+        ? targets.find((t) => t.type === 'page' && t.url.includes('index.html'))
+        : targets.find((t) => t.type === 'page' && !/devtools/i.test(t.url))
       if (page) break
     } catch {}
     await sleep(1000)

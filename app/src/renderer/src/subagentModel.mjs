@@ -379,6 +379,41 @@ export const TOOL_LABEL_ZH = {
   task: '子智能体'
 }
 
+// 执行中提示的图标（kebab-case，与问卷回答串一致）
+const TOOL_ICON = {
+  read: 'file-text',
+  write: 'file-plus',
+  edit: 'file-pen',
+  patch: 'file-pen',
+  glob: 'folder-search',
+  grep: 'search',
+  shell: 'terminal',
+  webfetch: 'globe',
+  websearch: 'search',
+  todowrite: 'list-checks',
+  todoread: 'list-todo',
+  question: 'message-circle-question'
+}
+
+/**
+ * 当前状态对应的图标名（kebab-case）：与 App 的 BUSY_HINT_ICONS 一一对应。
+ *  writing 返回空串（用 8 线 loader 组件，不走图标映射）。
+ */
+export function busyHintIcon(step, stopping = false) {
+  if (stopping) return 'circle-stop'
+  if (!step || !step.kind) return 'loader'
+  if (step.kind === 'tool') {
+    const tool = String(step.tool || '').toLowerCase()
+    if (tool === 'subagent' || tool === 'task') return 'bot'
+    if (TOOL_ICON[tool]) return TOOL_ICON[tool]
+    // MCP 工具名为 <server>_<tool>（含下划线）；其余未映射内置工具（lsp/execute/skill…）
+    if (tool.includes('_')) return 'plug'
+    return 'wrench'
+  }
+  if (step.kind === 'thinking') return 'badge-question-mark'
+  if (step.kind === 'writing') return ''
+  return 'loader'
+}
 /** 工具名 → 中文短标签（未知工具回落原名，不吞信息） */
 export function toolLabelZh(name) {
   const raw = String(name || '')

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>XWork</title>
+    <script>
+      // 首帧前注入主题（主进程经 ?theme= 传入）；版本号经 ?v= 传入
+      ;(function () {
+        try {
+          var q = new URLSearchParams(location.search)
+          var t = q.get('theme')
+          if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t
+        } catch (e) {}
+      })()
+    </script>
+    <style>
+      /* 色值与 styles.css Theme refinements 段同步（light L8158 / dark L8196） */
+      :root {
+        --bg: #f8fafc;
+        --text: #0f172a;
+        --text-dim: #475569;
+        --accent: #2563eb;
+        --border: #e2e8f0;
+      }
+      :root[data-theme='dark'] {
+        --bg: #0f172a;
+        --text: #f1f5f9;
+        --text-dim: #94a3b8;
+        --accent: #3b82f6;
+        --border: #334155;
+      }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+        overflow: hidden;
+        user-select: none;
+        cursor: default;
+      }
+      #root {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        transition: opacity 0.26s ease, transform 0.26s ease;
+      }
+      /* 页内淡出（与主进程整窗 setOpacity 动画叠加；不透明窗原生底色由主进程淡出） */
+      #root.fade-out { opacity: 0; transform: scale(0.985); }
+      .name-row { display: flex; align-items: baseline; gap: 8px; margin-bottom: 26px; }
+      .name { font-size: 22px; font-weight: 700; letter-spacing: 0.01em; }
+      .ver { font-size: 12px; color: var(--text-dim); font-family: Consolas, monospace; }
+      .status { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-dim); min-height: 18px; }
+      .ring {
+        width: 14px; height: 14px; border-radius: 50%; flex: 0 0 auto;
+        border: 2px solid var(--border); border-top-color: var(--accent);
+        animation: spin 0.8s linear infinite;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div class="name-row"><span class="name">XWork</span><span class="ver" id="ver"></span></div>
+      <div class="status"><span class="ring"></span><span id="status">正在载入工作区…</span></div>
+    </div>
+    <script>
+      ;(function () {
+        try {
+          document.getElementById('ver').textContent = new URLSearchParams(location.search).get('v') || ''
+        } catch (e) {}
+        // 降级：splashApi 缺失（preload 失败）时保留上方默认文案；关窗由主进程定时器负责
+        if (window.splashApi) {
+          window.splashApi.onStatus(function (text) {
+            document.getElementById('status').textContent = text
+          })
+          window.splashApi.onFade(function () {
+            document.getElementById('root').classList.add('fade-out')
+          })
+        }
+      })()
+    </script>
+  </body>
+</html>

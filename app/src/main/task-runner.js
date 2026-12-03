@@ -70,13 +70,14 @@ class TaskRun {
 }
 
 class TaskRunner {
-  constructor({ store, notify, settings, effectiveConfig, mainXdgHome, onStatusChange }) {
+  constructor({ store, notify, settings, effectiveConfig, mainXdgHome, onStatusChange, beforeRun }) {
     this.store = store // TaskStore
     this.notify = notify // (body) => void（系统通知）
     this.settings = settings // Settings 实例
     this.effectiveConfig = effectiveConfig // () => 有效配置（含 enginePort）
     this.mainXdgHome = mainXdgHome // 主引擎数据目录（任务引擎在其下建 tasks/ 子目录）
     this.onStatusChange = onStatusChange || null // 可选：任务状态变更回调（渲染层实时刷新用）
+    this.beforeRun = beforeRun || null // 可选：执行前守卫（项目级 MCP 授权）；返回 {skip,summary,reason}
 
     this.taskEngine = null // 任务引擎进程实例
     this.taskBridge = null // 任务引擎 Bridge
@@ -127,7 +128,9 @@ class TaskRunner {
     const xdgHome = path.join(this.mainXdgHome, 'tasks')
     applyToOpencode(path.join(xdgHome, 'config', 'opencode2', 'opencode.json'), this.settings, {
       allPermissions: true,
-      snapshots: false
+      snapshots: false,
+      // 任务引擎不写 XWork 的 MCP 服务器（allow-all + 无人值守，避免二次 spawn 与自动批准）
+      mcp: false
     })
     const engine = new Engine({
       port,
@@ -303,6 +306,23 @@ class TaskRunner {
   // 带重试、结果持久化 + 通知；历史只记录最终结果一次（含实际尝试次数），中间失败重试不单独落历史
   async runTask(task) {
     if (this.current) return this.enqueue(task) // 有任务执行中：排队等待，完成信号在 drainQueue 中发出
+    // 执行前守卫：定时触发无人值守，项目级 MCP 未授权时跳过（不弹窗）
+    if (this.beforeRun) {
+      const gate = await this.beforeRun(task)
+      if (gate && gate.skip) {
+        const result = {
+          status: 'skipped',
+          summary: gate.summary || '已跳过',
+          durationMs: 0,
+          endedAt: Date.now(),
+          error: gate.reason || null
+        }
+        this.persistResult(task, result, { attempts: 0 })
+        this.notifyResult(task, result)
+        this.onStatusChange?.(task.id, result)
+        return { ok: false, skipped: true, reason: gate.reason, result }
+      }
+    }
     let result = null
     let attempts = 1 // 实际尝试次数（首次 + 最终结果确定前失败的重试）
     const maxAttempts = Math.max(0, task.retries || 0) + 1 // 首次 + 重试次数
@@ -431,7 +451,7 @@ class TaskRunner {
 
   // 系统通知（任务通知开关 + 仅窗口不在前台时弹，由 index.js 注入的 notify 函数决策，这里直接调用）
   notifyResult(task, result) {
-    const statusText = { completed: '已完成', failed: '执行失败', timeout: '执行超时' }[result.status] || result.status
+    const statusText = { completed: '已完成', failed: '执行失败', timeout: '执行超时', skipped: '已跳过' }[result.status] || result.status
     const summary = result.summary ? '\n' + String(result.summary).slice(0, 120) : ''
     this.notify(`定时任务「${task.name}」${statusText}${summary}`)
   }

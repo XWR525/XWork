@@ -4,6 +4,7 @@
 // - 引擎启动时注入对应环境变量
 const fs = require('node:fs')
 const path = require('node:path')
+const mcp = require('./mcp')
 
 // OpenCode V2 websearch provider plugin (generated next to opencode.json).
 // Kept inline so electron-vite's main bundle doesn't lose a separately required file.
@@ -133,7 +134,19 @@ const DEFAULT_SETTINGS = {
   config: {},
   // .agents → .opencode junction 桥接（让 .agents/{agents,commands} 被引擎加载）
   // v1 无 UI：手工编辑 xwork-settings.json 即生效（load() 会读到，save() 会保留）
-  agentsBridge: { enabled: true }
+  agentsBridge: { enabled: true },
+  // 更新检查状态（标题栏红点 + 每周静默检查）
+  //   lastAt：上次检查时刻（无论手动/静默），周检按「距今 ≥7 天」判断是否真正请求
+  //   latest：最近一次「发现的新版本号」（空串 = 无新版本）
+  //   seen  ：用户已查看过的版本号（== latest 时标题栏不再显示红点）
+  updateCheck: { lastAt: 0, latest: '', seen: '' },
+  // MCP 服务器：XWork 持有的唯一数据源；secrets 用 safeStorage 加密
+  // 结构见 功能设计文档/MCP功能设计.md §5.1
+  mcpServers: [],
+  // XWork 上次投影进 opencode.json 的服务器名（只删清单内条目，保护手工添加的外部服务器）
+  mcpProjected: [],
+  // 项目级 MCP 的按工作区授权：{ "<abs workspace path>": true }
+  projectMcpConsent: {}
 }
 
 // 权限类型白名单：仅接受这些 key 的用户配置；其余类型由渲染层固定处理（内部低风险 allow / doom_loop ask）
@@ -222,6 +235,32 @@ class Settings {
     }
     // 推理强度：手改配置文件写了非法值时回退默认
     this.cache.effort = sanitizeEffort(this.cache.effort, DEFAULT_SETTINGS.effort)
+    // 更新检查状态：缺字段/脏数据一律归一化，避免渲染层拿到 undefined
+    {
+      const raw = this.cache.updateCheck && typeof this.cache.updateCheck === 'object' ? this.cache.updateCheck : {}
+      const str = (v) => (typeof v === 'string' ? v.slice(0, 40) : '')
+      const at = Number(raw.lastAt)
+      this.cache.updateCheck = {
+        lastAt: Number.isFinite(at) && at > 0 ? at : 0,
+        latest: str(raw.latest),
+        seen: str(raw.seen)
+      }
+    }
+    // MCP：磁盘脏数据不能进投影（非法名称/缺失命令/坏 JSON 一律丢弃）
+    this.cache.mcpServers = mcp.sanitizeServers(this.cache.mcpServers, [])
+    this.cache.mcpProjected = Array.isArray(this.cache.mcpProjected)
+      ? this.cache.mcpProjected.filter((n) => typeof n === 'string').slice(0, 200)
+      : []
+    {
+      const raw = this.cache.projectMcpConsent
+      const out = {}
+      if (raw && typeof raw === 'object') {
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof k === 'string' && k && v === true) out[k] = true
+        }
+      }
+      this.cache.projectMcpConsent = out
+    }
     return this.cache
   }
 
@@ -273,6 +312,31 @@ class Settings {
       if (typeof raw.agentsBridge.enabled === 'boolean') {
         s.agentsBridge = { ...(s.agentsBridge || {}), enabled: raw.agentsBridge.enabled }
       }
+    }
+    // 更新检查状态：逐字段校验后整体写回（lastAt 时间戳 / latest、seen 版本号字符串）
+    if (raw.updateCheck !== undefined && typeof raw.updateCheck === 'object' && raw.updateCheck !== null) {
+      const prev = s.updateCheck || DEFAULT_SETTINGS.updateCheck
+      const str = (v, fallback) => (typeof v === 'string' ? v.slice(0, 40) : fallback)
+      const at = Number(raw.updateCheck.lastAt)
+      s.updateCheck = {
+        lastAt: Number.isFinite(at) && at > 0 ? at : prev.lastAt,
+        latest: str(raw.updateCheck.latest, prev.latest),
+        seen: str(raw.updateCheck.seen, prev.seen)
+      }
+    }
+    // MCP 服务器：整体替换；掩码值按 key 保留旧密钥（不回显）
+    if (raw.mcpServers !== undefined) {
+      s.mcpServers = mcp.sanitizeServers(raw.mcpServers, s.mcpServers || [])
+    }
+    // 项目级 MCP 授权：只接受布尔 true；false 表示撤销
+    if (raw.projectMcpConsent && typeof raw.projectMcpConsent === 'object') {
+      const out = { ...(s.projectMcpConsent || {}) }
+      for (const [ws, granted] of Object.entries(raw.projectMcpConsent)) {
+        if (!ws) continue
+        if (granted === true) out[ws] = true
+        else delete out[ws]
+      }
+      s.projectMcpConsent = out
     }
     // 模型组整体同步：新增/编辑/删除均以 raw.modelGroups 为准
     if (Array.isArray(raw.modelGroups)) {
@@ -327,6 +391,9 @@ class Settings {
         valid: s.websearch?.valid === true
       },
       agentsBridge: { enabled: s.agentsBridge?.enabled !== false },
+      mcpServers: mcp.maskServers(s.mcpServers || []),
+      mcpProjected: [...(s.mcpProjected || [])],
+      projectMcpConsent: { ...(s.projectMcpConsent || {}) },
       modelGroups: (s.modelGroups || []).map((g) => ({
         id: g.id,
         name: g.name,
@@ -337,12 +404,53 @@ class Settings {
     }
   }
 
+  // 记录本次投影进 opencode.json 的服务器名（由 applyToOpencode 调用）
+  setProjected(names) {
+    const s = this.load()
+    s.mcpProjected = Array.isArray(names) ? names.slice() : []
+    fs.mkdirSync(path.dirname(this.file), { recursive: true })
+    fs.writeFileSync(this.file, JSON.stringify(s, null, 2))
+    this.cache = s
+    return s.mcpProjected
+  }
+
+  // 项目级 MCP 授权（按工作区）：granted=true 允许；false 撤销
+  setProjectMcpConsent(workspace, granted) {
+    const s = this.load()
+    const out = { ...(s.projectMcpConsent || {}) }
+    if (granted === true) out[workspace] = true
+    else delete out[workspace]
+    s.projectMcpConsent = out
+    fs.mkdirSync(path.dirname(this.file), { recursive: true })
+    fs.writeFileSync(this.file, JSON.stringify(s, null, 2))
+    this.cache = s
+    return out
+  }
+
+  projectMcpConsented(workspace) {
+    const s = this.load()
+    return !!(workspace && s.projectMcpConsent && s.projectMcpConsent[workspace] === true)
+  }
+
+  // 丢弃内存缓存并从磁盘重读（多实例场景：另一个实例可能已改过设置）
+  reloadFromDisk() {
+    this.cache = null
+    return this.load()
+  }
+
   // 引擎启动注入的环境变量（明文 Key）
   env() {
     const s = this.load()
     const env = {}
     for (const g of s.modelGroups || []) {
       if (g.apiKey) env[envVarOf(g.id)] = decrypt(g.apiKey)
+    }
+    // MCP 密钥：{env:XWORK_MCP_*} 引用在引擎启动时注入（reload 不会生效，故密钥变更走重启）
+    for (const srv of s.mcpServers || []) {
+      for (const item of [...(srv.env || []), ...(srv.headers || [])]) {
+        if (!item.secret || !item.value) continue
+        env[mcp.envVarOfServer(srv.id, item.key)] = decrypt(item.value)
+      }
     }
     if (s.websearch?.apiKey) {
       env.XWORK_SEARCH_API_BASE = s.websearch.apiBase || DEFAULT_SETTINGS.websearch.apiBase
@@ -400,6 +508,86 @@ const XWORK_IDENTITY = `# XWork 身份声明
 
 回复用户时始终使用中文（这是固定要求）：所有叙述、解释、总结、提问、反馈一律用中文输出；代码、命令、文件名、API 名称、专有名词等可保留原文，但围绕它们的说明文字必须是中文。除非用户在本条会话中明确要求使用其它语言，否则不要切换为英文或其它语言。
 `
+
+// 引擎插件列表的三条收敛规则（写配置前统一执行）：
+//   A 去重：引擎（opencode V2）每新建一个会话，都会把它解析出的插件绝对路径再追加一条，
+//     且不做去重——长期使用会累积成成百上千条相同项（本机实测 521 条，其中 520 条是同一个
+//     第三方插件），每条都会在会话启动时加载一次，表现为「每次对话都在反复加载某个插件」。
+//   B 清理失效项：只清「落在 XWork 数据目录内、且目录已不存在」的绝对路径条目。用户自选的外部
+//     路径（移动硬盘 / 网络盘）可能临时离线，一律不动，避免误删。
+//   C 停用插件：按包名移除（目前只有 Hindsight）。移除前备份一份 opencode.json，
+//     并清掉它留在 XWork 缓存里的安装目录；用户如需恢复，可从备份取回配置再让引擎重新安装。
+const RETIRED_PLUGIN_MARKERS = ['@vectorize-io/hindsight-coding-agents']
+const RETIRED_PLUGIN_CACHE_SCOPE = '@vectorize-io'
+const RETIRED_PLUGIN_CACHE_PREFIX = 'hindsight-coding-agents'
+
+/** 路径比较用的归一化：统一分隔符 + 小写（Windows 大小写不敏感） */
+function pluginPathKey(p) {
+  return String(p || '').replace(/\\/g, '/').toLowerCase()
+}
+
+/** 由配置文件反推 XWork 数据目录：<home>/config/<engine>/opencode.json → <home> */
+function homeOfConfig(configFile) {
+  return path.resolve(path.dirname(configFile), '..', '..')
+}
+
+/** 清掉已停用插件在 XWork 缓存里的安装目录（只动它自己，不碰 scope 下其它包） */
+function pruneRetiredPluginCache(configFile) {
+  try {
+    const engine = path.basename(path.dirname(configFile))
+    const scopeDir = path.join(homeOfConfig(configFile), 'cache', engine, 'npm', RETIRED_PLUGIN_CACHE_SCOPE)
+    if (!fs.existsSync(scopeDir)) return
+    for (const name of fs.readdirSync(scopeDir)) {
+      if (!name.toLowerCase().startsWith(RETIRED_PLUGIN_CACHE_PREFIX)) continue
+      fs.rmSync(path.join(scopeDir, name), { recursive: true, force: true })
+    }
+    if (!fs.readdirSync(scopeDir).length) fs.rmSync(scopeDir, { recursive: true, force: true })
+  } catch {
+    /* 缓存清理失败不影响配置写入 */
+  }
+}
+
+function convergePlugins(cfg, configFile) {
+  if (!Array.isArray(cfg.plugins)) return
+  const before = cfg.plugins.length
+  // C：停用插件（绝对路径与裸包名两种写法都命中）
+  const isRetired = (p) =>
+    RETIRED_PLUGIN_MARKERS.some((m) => pluginPathKey(p).includes(m))
+  const retired = cfg.plugins.filter(isRetired)
+  if (retired.length) {
+    try {
+      // 只留一份备份，避免每次启动都写；用户可从它取回原始配置
+      const bak = configFile + '.xwork-backup'
+      if (!fs.existsSync(bak)) fs.copyFileSync(configFile, bak)
+    } catch {
+      /* 备份失败不阻断移除 */
+    }
+    cfg.plugins = cfg.plugins.filter((p) => !isRetired(p))
+    pruneRetiredPluginCache(configFile)
+  }
+  // B：清理失效的本地路径（仅限 XWork 数据目录内）
+  const homePrefix = pluginPathKey(homeOfConfig(configFile)).replace(/\/+$/, '') + '/'
+  const dead = []
+  cfg.plugins = cfg.plugins.filter((p) => {
+    if (typeof p !== 'string' || !path.isAbsolute(p)) return true // 裸包名交给引擎解析，不判断
+    const insideData = pluginPathKey(p).startsWith(homePrefix)
+    if (insideData && !fs.existsSync(p)) {
+      dead.push(p)
+      return false
+    }
+    return true
+  })
+  // A：去重
+  cfg.plugins = [...new Set(cfg.plugins)]
+  if (!cfg.plugins.length) delete cfg.plugins
+  const after = Array.isArray(cfg.plugins) ? cfg.plugins.length : 0
+  if (retired.length || dead.length || before !== after) {
+    console.warn(
+      `[settings] 插件列表收敛：${before} → ${after}` +
+        `（停用 hindsight ${retired.length} 条、清理失效路径 ${dead.length} 条）`
+    )
+  }
+}
 
 // 将设置应用到 opencode.json（V2 原生格式：providers 映射 + permissions 有序规则数组）
 // opts.allPermissions=true：任务引擎配置（无人值守，一条通配 allow 规则，不弹确认框；question 由事件流自动应答）
@@ -464,6 +652,27 @@ function applyToOpencode(configFile, settings, opts = {}) {
       const stale = path.join(path.dirname(configFile), PLUGIN_DIR)
       cfg.plugins = cfg.plugins.filter((p) => p !== stale)
       if (!cfg.plugins.length) delete cfg.plugins
+    }
+  }
+  // 插件列表收敛（去重 / 清理失效 / 停用 Hindsight），见 convergePlugins 注释
+  convergePlugins(cfg, configFile)
+  // MCP 投影：只替换 XWork 管理的条目（mcpProjected 清单），保留外部/项目级手工条目。
+  // opts.mcp === false 用于任务引擎：不写 XWork 的服务器，但仍清掉清单内的旧条目。
+  {
+    const managed = mcp.toOpencodeServers(s.mcpServers || [])
+    const projected = new Set(Array.isArray(s.mcpProjected) ? s.mcpProjected : [])
+    cfg.mcp = cfg.mcp && typeof cfg.mcp === 'object' ? cfg.mcp : {}
+    const servers = cfg.mcp.servers && typeof cfg.mcp.servers === 'object' ? cfg.mcp.servers : {}
+    for (const name of projected) delete servers[name]
+    if (opts.mcp !== false) {
+      Object.assign(servers, managed.servers)
+    }
+    // 永远保留 mcp 段（删除会误伤项目级/手工配置）；没有服务器时保留空对象
+    cfg.mcp.servers = servers
+    // 记录本次投影清单：任务引擎不写服务器，但同样要记住清单，避免下次删不掉
+    const nextProjected = opts.mcp === false ? [] : managed.names
+    if (JSON.stringify(nextProjected) !== JSON.stringify(s.mcpProjected || [])) {
+      settings.setProjected(nextProjected)
     }
   }
   fs.mkdirSync(path.dirname(configFile), { recursive: true })

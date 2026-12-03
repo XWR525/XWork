@@ -3,6 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <title>XWork</title>
+    <script>
+      // 启动加载界面（设计 v1.4 §5.3/§5.5）：
+      // 1) 首帧前注入主题——主进程经 ?theme= 传入，先于 CSS/bundle 执行，深色主题不再白闪；
+      // 2) 模块级异常（TDZ 等连 ErrorBoundary 都进不去的）→ ui:error，主进程立即交还主窗口。
+      //    preload 先于页面脚本执行，window.xwork 此时已可用。
+      ;(function () {
+        try {
+          var t = new URLSearchParams(location.search).get('theme')
+          if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t
+        } catch (e) {}
+        var notify = function () {
+          try {
+            if (window.xwork && window.xwork.uiError) window.xwork.uiError('script')
+          } catch (e) {}
+        }
+        window.addEventListener('error', notify)
+        window.addEventListener('unhandledrejection', notify)
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

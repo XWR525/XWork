@@ -18,6 +18,11 @@ class ErrorBoundary extends React.Component {
   componentDidCatch(error, info) {
     // 同时打到控制台，便于用 DevTools / 主进程日志取证
     console.error('[renderer] 界面渲染异常:', error, info && info.componentStack)
+    // 启动加载界面（设计 v1.4 §5.5）：渲染异常时进程活着、页面加载成功，崩溃钩子不会触发——
+    // 必须应用层发信号让主进程立即揭示主窗口（否则用户盯着 splash 干等 20s 超时）
+    try {
+      if (window.xwork && window.xwork.uiError) window.xwork.uiError('render')
+    } catch (e) {}
   }
   render() {
     const { error } = this.state
@@ -29,8 +34,8 @@ class ErrorBoundary extends React.Component {
           padding: 24,
           height: '100vh',
           overflow: 'auto',
-          background: '#1b1d21',
-          color: '#e6e6e6',
+          background: 'var(--bg)',
+          color: 'var(--text)',
           fontFamily: 'Consolas, ui-monospace, monospace',
           fontSize: 12.5,
           lineHeight: 1.5

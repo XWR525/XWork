@@ -1,0 +1,703 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XWork · 汇报（白话版）</title>
+<style>
+  :root{
+    --paper:#f3f0e9;
+    --surface:#fbf9f4;
+    --ink:#1c1a16;
+    --ink-2:#57514a;
+    --ink-3:#8a8378;
+    --hair:rgba(28,26,22,.10);
+    --hair-2:rgba(28,26,22,.20);
+    --accent:#2a4a63;
+    --accent-soft:rgba(42,74,99,.08);
+    --ok:#2f6b4f;
+    --diff:#a5382a;
+    --missing:#8a6a33;
+    --unknown:#6e6961;
+    --serif:"Songti SC","SimSun","Noto Serif SC","Source Han Serif SC",serif;
+    --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+    --mono:"Cascadia Mono",Consolas,ui-monospace,monospace;
+    --ease:cubic-bezier(.2,0,0,1);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--paper);color:var(--ink);
+    font-family:var(--sans);-webkit-font-smoothing:antialiased;
+    overflow:hidden;
+  }
+  #stage{
+    position:absolute;left:50%;top:50%;
+    width:1280px;height:720px;
+    transform:translate(-50%,-50%) scale(var(--stage-scale,1));
+    transform-origin:center center;
+    background:var(--paper);
+    box-shadow:0 24px 80px rgba(28,26,22,.18);
+  }
+  .slide{
+    position:absolute;inset:0;
+    padding:58px 72px 54px;
+    display:none;flex-direction:column;
+    background:var(--paper);
+  }
+  .slide.active{display:flex;animation:enter .4s var(--ease)}
+  @keyframes enter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+  .head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:26px}
+  .eyebrow{font-size:11.5px;letter-spacing:.18em;color:var(--ink-3);font-weight:600}
+  .eyebrow b{color:var(--accent);font-weight:600;margin-right:10px;font-family:var(--mono);letter-spacing:.04em}
+  .brand{font-size:11.5px;letter-spacing:.14em;color:var(--ink-3)}
+  .brand i{font-style:normal;color:var(--ink-2)}
+
+  .title{font-family:var(--serif);font-weight:400;font-size:40px;line-height:1.22;letter-spacing:-.01em;margin:0 0 12px}
+  .title em{font-style:normal;color:var(--accent)}
+  .lead{font-size:16.5px;line-height:1.7;color:var(--ink-2);margin:0 0 26px;max-width:900px}
+  .body{flex:1;min-height:0;display:flex;flex-direction:column}
+
+  .muted{color:var(--ink-3)}
+  .small{font-size:12.5px;line-height:1.65;color:var(--ink-3)}
+  .mono{font-family:var(--mono);font-size:.92em}
+
+  .cover{justify-content:center;padding:0 96px}
+  .cover .kicker{font-size:12px;letter-spacing:.24em;color:var(--ink-3);margin-bottom:22px}
+  .cover h1{font-family:var(--serif);font-weight:400;font-size:72px;line-height:1.08;margin:0 0 10px;letter-spacing:-.02em}
+  .cover .en{font-family:var(--mono);font-size:14px;letter-spacing:.16em;color:var(--ink-3);margin-bottom:36px}
+  .cover .pitch{font-family:var(--serif);font-size:23px;line-height:1.6;color:var(--ink-2);max-width:860px}
+  .cover .pitch em{font-style:normal;color:var(--accent)}
+  .cover .meta{position:absolute;left:96px;right:96px;bottom:64px;display:flex;gap:56px;
+    border-top:1px solid var(--hair-2);padding-top:18px}
+  .cover .meta div{font-size:12.5px;color:var(--ink-3);letter-spacing:.04em}
+  .cover .meta b{display:block;font-size:14px;color:var(--ink);font-weight:500;margin-top:5px;letter-spacing:0}
+  .cover .seal{position:absolute;right:96px;top:64px;text-align:right}
+  .cover .seal .mark{font-family:var(--serif);font-size:54px;color:var(--accent);line-height:1.14;letter-spacing:.02em;text-align:right}
+  .cover .seal .cap{font-size:11px;letter-spacing:.2em;color:var(--ink-3);margin-top:8px}
+
+  .toc{display:grid;grid-template-columns:1fr 1fr;gap:56px;flex:1;min-height:0}
+  .toc .panel{border-top:3px solid var(--accent);padding-top:22px;display:flex;flex-direction:column}
+  .toc .panel.t2{border-color:var(--unknown)}
+  .toc .pn{font-family:var(--mono);font-size:12px;letter-spacing:.2em;color:var(--accent);margin-bottom:12px}
+  .toc .panel.t2 .pn{color:var(--ink-3)}
+  .toc h3{font-family:var(--serif);font-size:30px;font-weight:400;margin:0 0 8px}
+  .toc .pp{font-size:14px;line-height:1.75;color:var(--ink-2);margin:0 0 20px}
+  .toc .chapters{margin:8px 0 0;display:flex;flex-direction:column}
+  .toc .chapters div{display:grid;grid-template-columns:44px 1fr;gap:12px;padding:10px 0;
+    border-top:1px solid var(--hair);font-size:13.5px;color:var(--ink-2)}
+  .toc .chapters div:first-child{border-top:0}
+  .toc .chapters i{font-style:normal;font-family:var(--mono);font-size:11px;color:var(--ink-3)}
+
+  .part{justify-content:center}
+  .part .pn{font-family:var(--mono);font-size:13px;letter-spacing:.32em;color:var(--accent);margin-bottom:20px}
+  .part h2{font-family:var(--serif);font-size:62px;font-weight:400;letter-spacing:.02em;margin:0 0 16px}
+  .part .psub{font-size:17px;line-height:1.8;color:var(--ink-2);max-width:860px;margin:0 0 34px}
+  .part .pitems{display:flex;gap:0;border-top:1px solid var(--hair-2)}
+  .part .pitems div{flex:1;padding:16px 18px 0 0;font-size:13px;color:var(--ink-2)}
+  .part .pitems div + div{border-left:1px solid var(--hair);padding-left:18px}
+  .part .pitems i{font-style:normal;display:block;font-family:var(--mono);font-size:10.5px;
+    color:var(--ink-3);margin-bottom:6px}
+
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:56px;flex:1;min-height:0}
+  .split h3{font-size:12px;letter-spacing:.14em;color:var(--ink-3);font-weight:600;margin:0 0 16px}
+  .split h3.accent{color:var(--accent)}
+
+  .list{margin:0;padding:0;list-style:none}
+  .list li{position:relative;padding:13px 0 13px 26px;font-size:15.5px;line-height:1.65;color:var(--ink-2);border-top:1px solid var(--hair)}
+  .list li:first-child{border-top:0}
+  .list li b{display:block;color:var(--ink);font-weight:600;font-size:16px;margin-bottom:3px}
+  .list li::before{content:"";position:absolute;left:4px;top:20px;width:6px;height:1px;background:var(--hair-2)}
+  .list.tight li{padding-top:6px;padding-bottom:6px}
+
+  .flow{display:grid;grid-template-columns:repeat(5,1fr);gap:0;align-items:stretch;margin:6px 0 30px}
+  .flow .step{padding:0 18px;position:relative}
+  .flow .step:first-child{padding-left:0}
+  .flow .step:last-child{padding-right:0}
+  .flow .step + .step::before{content:"";position:absolute;left:-1px;top:4px;bottom:4px;width:1px;background:var(--hair)}
+  .flow .n{font-family:var(--mono);font-size:11px;color:var(--accent);letter-spacing:.08em;margin-bottom:10px}
+  .flow .t{font-size:16px;font-weight:600;line-height:1.45;margin-bottom:6px}
+  .flow .d{font-size:12.5px;line-height:1.6;color:var(--ink-3)}
+  .io{display:grid;grid-template-columns:repeat(3,1fr);gap:40px;border-top:1px solid var(--hair-2);padding-top:22px;margin:2px 0 26px}
+  .io-k{font-size:11px;letter-spacing:.14em;color:var(--accent);font-weight:600;margin-bottom:8px}
+  .io p{margin:0;font-size:13.5px;line-height:1.75;color:var(--ink-2)}
+  .claims{display:grid;grid-template-columns:repeat(3,1fr);gap:40px;border-top:1px solid var(--hair-2);padding-top:24px;margin-top:auto}
+  .claims .c b{display:block;font-size:15px;margin-bottom:7px}
+  .claims .c span{font-size:13px;line-height:1.7;color:var(--ink-2)}
+
+  .states{display:grid;grid-template-columns:repeat(4,1fr);gap:28px;margin-top:8px;flex:1;min-height:0}
+  .state{border-top:3px solid var(--unknown);padding-top:18px;display:flex;flex-direction:column;min-height:0}
+  .state.ok{border-color:var(--ok)}
+  .state.diff{border-color:var(--diff)}
+  .state.missing{border-color:var(--missing)}
+  .state h4{font-size:19px;margin:0 0 4px;font-weight:600}
+  .state .en{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;color:var(--ink-3);text-transform:uppercase;margin-bottom:16px}
+  .state p{font-size:14px;line-height:1.75;color:var(--ink-2);margin:0 0 14px}
+  .state .eg{font-size:12.5px;line-height:1.7;color:var(--ink-3);margin-top:auto;border-top:1px dashed var(--hair-2);padding-top:12px;min-height:64px}
+  .callout{margin-top:26px;border-left:3px solid var(--accent);background:var(--accent-soft);
+    padding:14px 20px;font-size:14.5px;line-height:1.7;color:var(--ink)}
+  .callout b{font-weight:600}
+
+  .caps{flex:1;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:1fr 1fr;gap:0;
+    border-top:1px solid var(--hair-2);border-left:1px solid var(--hair)}
+  .cap{border-right:1px solid var(--hair);border-bottom:1px solid var(--hair);padding:20px 22px;
+    display:flex;flex-direction:column;justify-content:flex-start}
+  .cap .k{font-size:11px;letter-spacing:.14em;color:var(--accent);font-weight:600;margin-bottom:10px}
+  .cap h4{margin:0 0 8px;font-size:16px;font-weight:600}
+  .cap p{margin:0;font-size:13px;line-height:1.72;color:var(--ink-2)}
+  .cap-ref{margin-top:auto;padding-top:12px;font-family:var(--mono);font-size:10.5px;
+    letter-spacing:.02em;color:var(--ink-3)}
+
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:1fr 1fr;gap:0;
+    border-top:1px solid var(--hair-2);flex:1;align-content:stretch}
+  .cell{border-bottom:1px solid var(--hair);border-right:1px solid var(--hair);padding:18px 22px 18px 0;
+    display:flex;flex-direction:column;justify-content:center}
+  .cell:nth-child(3n){border-right:0;padding-right:0}
+  .cell .k{font-size:11px;letter-spacing:.12em;color:var(--accent);font-weight:600;margin-bottom:8px}
+  .cell h4{margin:0 0 6px;font-size:15.5px;font-weight:600}
+  .cell p{margin:0;font-size:13px;line-height:1.72;color:var(--ink-2)}
+
+  .stages{display:grid;grid-template-columns:repeat(7,1fr);gap:0;margin:4px 0 0}
+  .stage{padding:0 12px;position:relative;display:flex;flex-direction:column}
+  .stage:first-child{padding-left:0}
+  .stage:last-child{padding-right:0}
+  .stage + .stage::before{content:"";position:absolute;left:-1px;top:0;bottom:0;width:1px;background:var(--hair)}
+  .stage .i{font-family:var(--mono);font-size:10.5px;color:var(--accent);margin-bottom:9px}
+  .stage h4{font-size:14px;margin:0 0 7px;line-height:1.4;font-weight:600}
+  .stage p{font-size:12px;line-height:1.65;color:var(--ink-3);margin:0}
+  .stage .fail{margin-top:14px;font-size:11.5px;line-height:1.62;color:var(--ink-3)}
+  .stage .fail span{display:block;font-size:9.5px;letter-spacing:.12em;color:var(--missing);margin-bottom:3px}
+  .stage .store{margin-top:14px;padding-top:9px;border-top:1px dashed var(--hair-2);font-family:var(--mono);font-size:10.5px;color:var(--ink-2);line-height:1.6}
+  .stage .store span{display:block;color:var(--ink-3);font-family:var(--sans);font-size:10.5px;letter-spacing:.06em;margin-bottom:3px}
+  .duo{display:grid;grid-template-columns:1fr 1fr;gap:56px;border-top:1px solid var(--hair-2);padding-top:18px;margin:26px 0 22px}
+  .duo-k{font-size:11px;letter-spacing:.14em;color:var(--ink-3);margin-bottom:8px}
+  .duo ul{margin:0;padding:0;list-style:none}
+  .duo li{position:relative;padding-left:16px;font-size:12.5px;line-height:1.78;color:var(--ink-2)}
+  .duo li::before{content:"";position:absolute;left:2px;top:11px;width:5px;height:1px;background:var(--hair-2)}
+
+  .zones{display:grid;grid-template-columns:1fr 1.35fr 1fr;gap:26px;align-items:stretch;flex:1}
+  .zone{border:1px solid var(--hair-2);background:var(--surface);padding:20px 22px;display:flex;flex-direction:column}
+  .zone .zh{font-size:11px;letter-spacing:.14em;color:var(--ink-3);margin-bottom:6px}
+  .zone h4{font-family:var(--serif);font-size:21px;font-weight:400;margin:0 0 14px}
+  .zone ul{margin:0;padding:0;list-style:none}
+  .zone li{font-size:13px;line-height:1.75;color:var(--ink-2);padding:7px 0;border-top:1px solid var(--hair)}
+  .zone li:first-child{border-top:0}
+  .zone li b{font-weight:600;color:var(--ink);font-family:var(--mono);font-size:12px}
+  .zone li b.zh{font-family:var(--sans);letter-spacing:0}
+  .zone.core{background:var(--paper);border-color:var(--accent)}
+  .zone.core h4{color:var(--accent)}
+  .techline{display:flex;gap:26px;align-items:baseline;border-top:1px solid var(--hair-2);margin-top:auto;padding-top:14px;
+    font-size:12.5px;color:var(--ink-3);flex-wrap:wrap}
+  .techline b{color:var(--ink-2);font-weight:600}
+
+  .engine{display:grid;grid-template-columns:1fr 1fr;gap:56px;flex:1}
+  .mini{border:1px solid var(--hair-2);background:var(--surface);padding:18px 20px;margin-top:16px}
+  .mini .row{display:flex;align-items:center;gap:12px;font-size:12.5px;line-height:1.6;padding:7px 0}
+  .mini .row + .row{border-top:1px dashed var(--hair)}
+  .mini .tag{font-family:var(--mono);font-size:10px;letter-spacing:.06em;padding:2px 7px;border:1px solid var(--hair-2);color:var(--ink-2)}
+  .layers{display:flex;flex-direction:column;gap:0;flex:1;justify-content:flex-start}
+  .layer{display:grid;grid-template-columns:92px 1fr;gap:18px;padding:15px 0;border-top:1px solid var(--hair)}
+  .layer:first-child{border-top:0}
+  .layer .lv{font-family:var(--mono);font-size:12px;color:var(--accent);letter-spacing:.08em}
+  .layer h4{margin:0 0 5px;font-size:15.5px;font-weight:600}
+  .layer p{margin:0;font-size:13px;line-height:1.7;color:var(--ink-2)}
+
+  .model{display:grid;grid-template-columns:1.05fr 1fr;gap:56px;flex:1}
+  .chain{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-family:var(--mono);font-size:13px;margin:4px 0 22px}
+  .chain .pill{border:1px solid var(--hair-2);background:var(--surface);padding:7px 13px}
+  .chain .ar{color:var(--ink-3);font-family:var(--sans)}
+  .tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+  .tbl th{text-align:left;font-size:10.5px;letter-spacing:.12em;color:var(--ink-3);font-weight:600;
+    padding:0 10px 8px 0;border-bottom:1px solid var(--hair-2)}
+  .tbl td{padding:8px 10px 8px 0;border-bottom:1px solid var(--hair);color:var(--ink-2);line-height:1.6;vertical-align:top}
+  .tbl td:first-child{font-family:var(--mono);font-size:11.5px;color:var(--ink);white-space:nowrap}
+  .tbl tr:last-child td{border-bottom:0}
+
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:30px;border-top:1px solid var(--hair-2);
+    border-bottom:1px solid var(--hair-2);padding:22px 0;margin-bottom:24px}
+  .stat .v{font-family:var(--serif);font-size:46px;line-height:1;letter-spacing:-.02em}
+  .stat .v small{font-size:16px;margin-left:3px;color:var(--ink-2);letter-spacing:0}
+  .stat .k{font-size:11.5px;letter-spacing:.1em;color:var(--ink-3);margin-top:9px}
+  .bars{flex:1;display:flex;flex-direction:column;justify-content:flex-start;padding-top:6px}
+  .bar{display:grid;grid-template-columns:96px 1fr 64px 58px;align-items:center;gap:14px;padding:9px 0}
+  .bar .bl{font-size:12.5px;color:var(--ink-2)}
+  .bar .track{height:10px;background:rgba(28,26,22,.06);position:relative}
+  .bar .fill{position:absolute;left:0;top:0;bottom:0;background:var(--unknown)}
+  .bar.ok .fill{background:var(--ok)}
+  .bar.diff .fill{background:var(--diff)}
+  .bar.missing .fill{background:var(--missing)}
+  .bar .bv{font-family:var(--mono);font-size:12px;color:var(--ink-2);text-align:right}
+  .bar .bp{font-family:var(--mono);font-size:11px;color:var(--ink-3);text-align:right}
+  .foot-points{display:grid;grid-template-columns:repeat(3,1fr);gap:36px;margin-top:22px;border-top:1px solid var(--hair);padding-top:16px}
+  .foot-points p{margin:0;font-size:12.5px;line-height:1.75;color:var(--ink-2)}
+  .foot-points b{display:block;color:var(--ink);font-size:13px;margin-bottom:4px}
+
+  .quad{display:grid;grid-template-columns:repeat(4,1fr);gap:0;flex:1;border-top:1px solid var(--hair-2)}
+  .q{padding:24px 22px 0 0;display:flex;flex-direction:column;justify-content:flex-start}
+  .q + .q{border-left:1px solid var(--hair);padding-left:22px}
+  .q .k{font-size:11px;letter-spacing:.12em;color:var(--accent);font-weight:600;margin-bottom:14px}
+  .q ul{margin:0;padding:0;list-style:none}
+  .q li{font-size:12.8px;line-height:1.75;color:var(--ink-2);padding:7px 0;border-top:1px solid var(--hair)}
+  .q li:first-child{border-top:0}
+  .q li b{display:block;color:var(--ink);font-weight:600;margin-bottom:2px}
+
+  .ask{margin-top:auto;border-top:1px solid var(--hair-2);padding-top:16px;display:grid;grid-template-columns:120px 1fr;gap:24px}
+  .ask .k{font-size:11px;letter-spacing:.14em;color:var(--ink-3);padding-top:3px}
+  .ask p{margin:0;font-size:14px;line-height:1.75;color:var(--ink)}
+  .closing{font-family:var(--serif);font-size:19px;line-height:1.6;color:var(--ink-2);margin-top:18px}
+  .closing em{font-style:normal;color:var(--accent)}
+
+  .hud{position:fixed;left:0;right:0;bottom:0;height:44px;display:flex;align-items:center;
+    justify-content:space-between;padding:0 22px;font-size:11.5px;color:var(--ink-3);
+    letter-spacing:.08em;pointer-events:none;z-index:10}
+  .hud .left{display:flex;gap:14px;align-items:center}
+  .hud .hint{opacity:.72}
+  .hud .right{display:flex;gap:8px;align-items:center;pointer-events:auto}
+  .hud button{width:26px;height:26px;border:1px solid var(--hair-2);background:#fbf9f4;
+    color:var(--ink-2);cursor:pointer;font-size:13px;line-height:1;border-radius:2px}
+  .hud button:hover{border-color:var(--accent);color:var(--accent)}
+  .hud #page{font-family:var(--mono);letter-spacing:.06em;color:var(--ink-2);min-width:66px;text-align:right}
+  .progress{position:fixed;left:0;top:0;height:2px;background:var(--accent);width:0;z-index:11;transition:width .35s var(--ease)}
+
+  @page{size:1280px 720px;margin:0}
+  @media print{
+    body{overflow:visible;background:#fff}
+    #stage{position:static;transform:none!important;box-shadow:none;margin:0}
+    .slide{display:flex!important;position:relative;inset:auto;width:1280px;height:720px;
+      animation:none!important;opacity:1!important;transform:none!important}
+    .slide + .slide{page-break-before:always;break-before:page}
+    .hud,.progress{display:none!important}
+  }
+</style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+<div id="stage">
+
+  <!-- ============ 01 封面 ============ -->
+  <section class="slide cover" data-label="封面">
+    <div class="kicker">2026 · 内部汇报</div>
+    <h1>XWork</h1>
+    <div class="en">XWORK · AI THAT WORKS IN YOUR OWN FOLDER</div>
+    <p class="pitch">以前让 AI 帮忙，得把代码复制过去、把答案复制回来，改没改对还得自己跑一遍。现在把文件夹交给它——<em>它自己动手，你在旁边看着，改坏了还能退回去。</em></p>
+    <div class="meta">
+      <div>日期<b>2026-11-30</b></div>
+    </div>
+  </section>
+
+  <!-- ============ 02 目录 ============ -->
+  <section class="slide" data-label="目录">
+    <div class="head"><div class="eyebrow"><b>00</b>目录</div><div class="brand">XWork · <i>能动手的 AI 工作台</i></div></div>
+    <h2 class="title">能帮什么忙，凭什么放心</h2>
+    <p class="lead">前一半讲用起来的样子：接什么活、怎么看着它干、不合适怎么退；后一半讲它凭什么让人放心：分工、留痕、退路。</p>
+
+    <div class="toc">
+      <div class="panel">
+        <div class="pn">PART 01 · 5 章</div>
+        <h3>它替你干了什么</h3>
+        <p class="pp">从一句话开始，到活干完为止。中间你只需要看，和点头。</p>
+        <div class="chapters">
+          <div><i>01</i>一页看懂 —— 这工具到底帮你做什么</div>
+          <div><i>02</i>一天怎么用 —— 从早上到第二天</div>
+          <div><i>03</i>接过去的麻烦 —— 琐碎又必须做的事</div>
+          <div><i>04</i>和聊天的区别 —— 给建议，还是把活干完</div>
+          <div><i>05</i>动手前先问你 —— 门禁怎么设</div>
+        </div>
+      </div>
+      <div class="panel t2">
+        <div class="pn">PART 02 · 4 章</div>
+        <h3>凭什么让人放心</h3>
+        <p class="pp">靠的不是“它很聪明”，是“它动手之前留好了退路，出事了会说话”。</p>
+        <div class="chapters">
+          <div><i>01</i>一个店的分工 —— 柜台、店长、后厨</div>
+          <div><i>02</i>按下回车之后 —— 看到的是过程</div>
+          <div><i>03</i>凭什么敢动文件 —— 留好了反悔的余地</div>
+          <div><i>04</i>遇到意外 —— 它会说话</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 03 PART 01 分隔页 ============ -->
+  <section class="slide part" data-label="它替你干了什么">
+    <div class="pn">PART 01</div>
+    <h2>它替你干了什么</h2>
+    <p class="psub">一句话：把活儿交给它，你只管看和点头。<br>这一篇不谈实现，只谈你每天会经历的场景。</p>
+    <div class="pitems">
+      <div><i>01</i>一页看懂</div>
+      <div><i>02</i>一天怎么用</div>
+      <div><i>03</i>接过去的麻烦</div>
+      <div><i>04</i>和聊天的区别</div>
+      <div><i>05</i>动手前先问你</div>
+    </div>
+  </section>
+
+  <!-- ============ 04 功能 1 一页看懂 ============ -->
+  <section class="slide" data-label="一页看懂">
+    <div class="head"><div class="eyebrow"><b>功能 01</b>一页看懂</div><div class="brand">XWork · <i>它替你干了什么</i></div></div>
+    <h2 class="title">一句话，把活干了</h2>
+    <p class="lead">不用学命令行，也不用把代码贴来贴去。选一个项目文件夹，用平常的话说清要做什么，剩下的它来。</p>
+
+    <div class="flow">
+      <div class="step"><div class="n">STEP 01</div><div class="t">选一个文件夹</div><div class="d">它就在这个文件夹里干活，改的是你磁盘上的真文件</div></div>
+      <div class="step"><div class="n">STEP 02</div><div class="t">说清要什么</div><div class="d">一句话就行；说不清就贴张截图，或点几个文件当参考</div></div>
+      <div class="step"><div class="n">STEP 03</div><div class="t">它开始动手</div><div class="d">看文件、查资料、改代码、跑命令，忙不过来还会叫帮手</div></div>
+      <div class="step"><div class="n">STEP 04</div><div class="t">你在旁边看着</div><div class="d">命令输出了什么、改了哪些文件，都能展开看</div></div>
+      <div class="step"><div class="n">STEP 05</div><div class="t">不满意就退回</div><div class="d">一句话撤销这一轮的改动，文件跟着一起回去</div></div>
+    </div>
+
+    <div class="io">
+      <div><div class="io-k">收进来的</div><p>一个项目文件夹，加一句话。想说得更清楚，就贴张截图、点几个文件。</p></div>
+      <div><div class="io-k">交出去的</div><p>改好的文件，和一份“它都干了啥”的记录——过几天想复盘，翻一下就有。</p></div>
+      <div><div class="io-k">不碰的</div><p>不替你做危险操作的决定，也不上传你的代码；密钥和对话都留在你自己电脑里。</p></div>
+    </div>
+
+    <div class="claims">
+      <div class="c"><b>活是干出来的，不是聊出来的</b><span>它不给你一段建议让你自己改，而是直接把文件改好，顺手把验证也跑了。</span></div>
+      <div class="c"><b>每一步都有据可查</b><span>读了哪些文件、跑了什么命令、改了哪一处，过程里全写着，回头能一条条对。</span></div>
+      <div class="c"><b>不满意不用将就</b><span>看着不对就退回上一步，文件跟着回去，还能换个说法再让它做一遍。</span></div>
+    </div>
+  </section>
+
+  <!-- ============ 05 功能 2 一天怎么用 ============ -->
+  <section class="slide" data-label="一天怎么用">
+    <div class="head"><div class="eyebrow"><b>功能 02</b>一天怎么用</div><div class="brand">XWork · <i>它替你干了什么</i></div></div>
+    <h2 class="title">顺手把下一步做了</h2>
+    <p class="lead">不用专门腾出时间“去用 AI”。它就在你平时干活的地方，你把活递过去，回头来看结果就行。</p>
+
+    <div class="flow">
+      <div class="step"><div class="n">早上</div><div class="t">先看昨晚的报错</div><div class="d">把日志丢给它，它自己翻脉络，指出问题出在哪一段</div></div>
+      <div class="step"><div class="n">上午</div><div class="t">改一处代码</div><div class="d">说完需求它直接改，改完顺手把相关的测试跑一遍</div></div>
+      <div class="step"><div class="n">下午</div><div class="t">贴张截图问界面</div><div class="d">不用费力描述“那个按钮”，图发过去它就懂了</div></div>
+      <div class="step"><div class="n">傍晚</div><div class="t">留一件活给它</div><div class="d">设好时间，它到点自己跑，跑完提醒你一声</div></div>
+      <div class="step"><div class="n">第二天</div><div class="t">回头看一眼</div><div class="d">昨天改了什么、跑了什么命令，记录都还在</div></div>
+    </div>
+
+    <div class="io">
+      <div><div class="io-k">开始很简单</div><p>选一个文件夹，把话说清楚就行；不用配环境，也不用先写个脚本。</p></div>
+      <div><div class="io-k">中间不用管</div><p>想看就看，想走就走；切去别的页面再回来，它还在原地接着干。</p></div>
+      <div><div class="io-k">结束有交代</div><p>干完了有结果，没干成有原因；不会让你对着一个转圈猜发生了什么。</p></div>
+    </div>
+
+    <div class="claims">
+      <div class="c"><b>顺手</b><span>不用切换工具、不用背命令，在你自己文件夹里就把事办了。</span></div>
+      <div class="c"><b>看得见</b><span>它想了什么、动了哪些文件，都能翻出来看，不用凭感觉信它。</span></div>
+      <div class="c"><b>退得回</b><span>不满意就退回上一步，像什么都没发生过，然后再来一遍。</span></div>
+    </div>
+  </section>
+
+  <!-- ============ 06 功能 3 接过去的麻烦 ============ -->
+  <section class="slide" data-label="接过去的麻烦">
+    <div class="head"><div class="eyebrow"><b>功能 03</b>接过去的麻烦</div><div class="brand">XWork · <i>它替你干了什么</i></div></div>
+    <h2 class="title">脏活累活它接走</h2>
+    <p class="lead">不是替你思考，是替你跑腿：翻文件、试错、跑一遍验证、再来一遍。</p>
+
+    <div class="caps">
+      <div class="cap"><div class="k">01 / 翻找</div><h4>不用自己翻文件</h4>
+        <p>说个大概，它自己去找相关代码和配置，把上下文凑齐再动手；你省下的是来回搜索的时间，也不用担心漏看哪个配置文件。</p></div>
+      <div class="cap"><div class="k">02 / 动手</div><h4>不用自己敲命令</h4>
+        <p>装依赖、跑测试、看构建结果，都在同一个对话里完成，不用在编辑器和终端之间来回切；跑挂了，它自己看着报错改。</p></div>
+      <div class="cap"><div class="k">03 / 看图</div><h4>不用费力描述界面</h4>
+        <p>贴一张截图，报错、界面、表格它都能看懂，比打一大段字描述“那个按钮”省事得多；看不清的地方，它还会回头问你。</p></div>
+      <div class="cap"><div class="k">04 / 重复</div><h4>不用每天再点一遍</h4>
+        <p>每天都要跑的检查、每周都要出的结果，设一次，之后它自己按时做，做完还提醒你；漏没漏跑，翻一眼记录就知道。</p></div>
+      <div class="cap"><div class="k">05 / 经验</div><h4>不用反复教新人</h4>
+        <p>把团队的做法写成技能和专用助手，新同事装上就能照着做，不用每次从头讲；做法要改，改一处，大家跟着变。</p></div>
+      <div class="cap"><div class="k">06 / 记忆</div><h4>不用自己记账</h4>
+        <p>每次干了什么、改了哪些文件，都留着记录；过几天想回看，翻一下就有，连当时为什么那么改都写着。</p></div>
+    </div>
+
+    <div class="techline">
+      <div><b>省下来的是那些来回：</b>不是“等它想”的几秒，是你自己翻文件、试错、跑验证、再来一遍的那些工夫</div>
+    </div>
+  </section>
+
+  <!-- ============ 07 功能 4 和聊天的区别 ============ -->
+  <section class="slide" data-label="和聊天的区别">
+    <div class="head"><div class="eyebrow"><b>功能 04</b>和聊天的区别</div><div class="brand">XWork · <i>它替你干了什么</i></div></div>
+    <h2 class="title">只给建议不够</h2>
+    <p class="lead">同样是问 AI，一个是“告诉我怎么做”，一个是“做给我看，做完我还能验一眼”。</p>
+
+    <div class="split">
+      <div>
+        <h3>以前用聊天窗口</h3>
+        <ul class="list">
+          <li><b>建议给了，活还得自己干</b>它说“把这里改成那样”，改还是你改，改完还得自己跑一遍。</li>
+          <li><b>它说看过了，你不知看的是哪</b>读了哪些文件、翻了几层目录，全靠它自己说。</li>
+          <li><b>改坏了要自己收场</b>翻历史、找回滚点、回忆刚才动了哪几个文件。</li>
+          <li><b>长任务只能守着</b>跑去干别的，回来就不知道它进行到哪一步了。</li>
+        </ul>
+      </div>
+      <div>
+        <h3 class="accent">XWork 怎么接</h3>
+        <ul class="list">
+          <li><b>直接在你文件夹里改</b>改完文件就在那儿，验证也顺手跑掉，不用你再复制一遍。</li>
+          <li><b>过程全摊开</b>想了什么、跑了什么命令、改了哪个文件，一条条摆在时间线上。</li>
+          <li><b>不满意就退回</b>退回上一步，文件跟着恢复，还给你一张清单：删了什么、还原了什么。</li>
+          <li><b>能放着跑</b>到点执行、忙时排队、失败重试、跑完提醒，不用你盯着。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout"><b>一句话：</b>聊天窗口是“顾问”，XWork 是能上手、也肯让你查岗的同事。</div>
+  </section>
+
+  <!-- ============ 08 功能 5 动手前先问你 ============ -->
+  <section class="slide" data-label="动手前先问你">
+    <div class="head"><div class="eyebrow"><b>功能 05</b>动手前先问你</div><div class="brand">XWork · <i>它替你干了什么</i></div></div>
+    <h2 class="title">动之前先问你</h2>
+    <p class="lead">不是非黑即白的一刀切，而是按事情的危险程度，分别给你留一道门。</p>
+
+    <div class="caps">
+      <div class="cap"><div class="k">01 / 简单的事</div><h4>直接做，不打断你</h4>
+        <p>看文件、搜内容这类不改变东西的操作，通常不需要问你，做完把结果给你看；你要是正好在看，随时能插一句。</p></div>
+      <div class="cap"><div class="k">02 / 有痕迹的事</div><h4>先打招呼</h4>
+        <p>改文件、跑命令、连外网这类会留下痕迹的操作，动手前先弹窗问你；同意的范围能设成“这次”，也能设“以后都这样”。</p></div>
+      <div class="cap"><div class="k">03 / 省事的路子</div><h4>一次设置，之后照办</h4>
+        <p>“严格、标准、宽松”一键切换；觉得某类操作每次问太烦，也可以让它以后都照办，不用每一回都来问你一遍。</p></div>
+      <div class="cap"><div class="k">04 / 它忙的时候</div><h4>不乱动</h4>
+        <p>任务正在跑，重启、改设置、装更新都会被拦下来，并提示“等它跑完或先停止”，免得干到一半被打断。</p></div>
+      <div class="cap"><div class="k">05 / 钥匙</div><h4>密码只在你电脑里</h4>
+        <p>模型的密钥加密保存在本机，界面上只显示星号，日志里也不会出现明文；换台电脑要重新填，它不会跟着跑。</p></div>
+      <div class="cap"><div class="k">06 / 记录和产物</div><h4>不往外送</h4>
+        <p>对话、任务、统计都留在本机；对外只连你自己配的那几个模型服务，不上传到别处，也没有埋点。</p></div>
+    </div>
+
+    <div class="techline">
+      <div><b>默认态度：</b>不要求你逐条点确认，但也绝不默认就让它随便删改——有风险的事，默认先问你</div>
+    </div>
+  </section>
+
+  <!-- ============ 09 PART 02 分隔页 ============ -->
+  <section class="slide part" data-label="凭什么让人放心">
+    <div class="pn">PART 02</div>
+    <h2>凭什么让人放心</h2>
+    <p class="psub">“能用”只是第一步，<b>“敢天天用、敢让同事用”</b>才是真的落地：<br>得让人相信它不会把文件改乱、出问题会说话、用起来不别扭。</p>
+    <div class="pitems">
+      <div><i>01</i>一个店的分工</div>
+      <div><i>02</i>按下回车之后</div>
+      <div><i>03</i>凭什么敢动文件</div>
+      <div><i>04</i>遇到意外</div>
+    </div>
+  </section>
+
+  <!-- ============ 10 实现 1 一个店的分工 ============ -->
+  <section class="slide" data-label="一个店的分工">
+    <div class="head"><div class="eyebrow"><b>放心的来源 01</b>一个店的分工</div><div class="brand">XWork · <i>凭什么让人放心</i></div></div>
+    <h2 class="title">柜台、店长、后厨</h2>
+    <p class="lead">你不用关心后厨怎么炒菜，只要知道：前台看得清、账有人管、菜是现做的。</p>
+
+    <div class="zones">
+      <div class="zone">
+        <div class="zh">柜台</div>
+        <h4>你看到的那一面</h4>
+        <ul>
+          <li><b class="zh">就是全部界面：</b>对话、文件、设置、统计</li>
+          <li><b class="zh">只管展示：</b>不直接碰系统，也不接触密码</li>
+          <li><b class="zh">不丢内容：</b>切到别处再回来，对话还在原处</li>
+        </ul>
+      </div>
+      <div class="zone core">
+        <div class="zh">店长</div>
+        <h4>常驻后台的管家</h4>
+        <ul>
+          <li><b class="zh">开张收摊：</b>启动服务、记住设置、管窗口与提醒</li>
+          <li><b class="zh">保管钥匙：</b>密钥只在它这里解开，界面只知道“有钥匙”</li>
+          <li><b class="zh">把过程转成画面：</b>后厨的进展在这里整理成人话</li>
+          <li><b class="zh">管规矩：</b>什么时候该问你、什么时候自己跑，都归它调度</li>
+        </ul>
+      </div>
+      <div class="zone">
+        <div class="zh">后厨</div>
+        <h4>真正干活的部分</h4>
+        <ul>
+          <li><b class="zh">现成的 AI 引擎：</b>跟着安装包一起来，不用另外装</li>
+          <li><b class="zh">真的会干活：</b>调模型、读文件、跑命令</li>
+          <li><b class="zh">只接本机的活：</b>只在自己电脑上工作，别人连不进来</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="techline">
+      <div><b>一句话对照：</b>界面 = 你站在柜台前看到的那面 · 管家 = 店长兼门卫 · 引擎 = 后厨掌勺的师傅</div>
+    </div>
+  </section>
+
+  <!-- ============ 11 实现 2 按下回车之后 ============ -->
+  <section class="slide" data-label="按下回车之后">
+    <div class="head"><div class="eyebrow"><b>放心的来源 02</b>按下回车之后</div><div class="brand">XWork · <i>凭什么让人放心</i></div></div>
+    <h2 class="title">按下回车，看到过程</h2>
+    <p class="lead">跟点外卖一样：不会一直听电话，而是能看到商家接单、骑手取餐、正在送。它把每一步都摆出来。</p>
+
+    <div class="flow">
+      <div class="step"><div class="n">STEP 01</div><div class="t">它先应一声</div><div class="d">按下回车马上能看到“收到了”，不用对着空白猜</div></div>
+      <div class="step"><div class="n">STEP 02</div><div class="t">它边说边做</div><div class="d">在想什么、要用什么工具，一路都告诉你</div></div>
+      <div class="step"><div class="n">STEP 03</div><div class="t">命令和改动摆出来</div><div class="d">执行了什么、改了哪个文件，一条条列在时间线上</div></div>
+      <div class="step"><div class="n">STEP 04</div><div class="t">字像打字一样出来</div><div class="d">不用等整段生成完；你切走再回来，它接着往下写</div></div>
+      <div class="step"><div class="n">STEP 05</div><div class="t">干完给个交代</div><div class="d">成了告诉你结果，没成说明原因，不装作无事发生</div></div>
+    </div>
+
+    <div class="io">
+      <div><div class="io-k">你能随时插话</div><p>觉得方向不对，随时停下或补一句；它不会闷头跑到黑。</p></div>
+      <div><div class="io-k">你能随时走开</div><p>切去别的页面、处理别的事，回来还是接着看，不用从头再来。</p></div>
+      <div><div class="io-k">你能随时回看</div><p>过程一直留着，过几天想复盘，翻记录就行。</p></div>
+    </div>
+
+    <div class="techline">
+      <div><b>为什么值得折腾：</b>人对“看不见的等待”最没耐心——所以它把等待变成看得见的进展</div>
+    </div>
+  </section>
+
+  <!-- ============ 12 实现 3 凭什么敢动文件 ============ -->
+  <section class="slide" data-label="凭什么敢动文件">
+    <div class="head"><div class="eyebrow"><b>放心的来源 03</b>凭什么敢动文件</div><div class="brand">XWork · <i>凭什么让人放心</i></div></div>
+    <h2 class="title">留好退路再动手</h2>
+    <p class="lead">真正的安全感不来自“它很聪明”，而来自“真改坏了，也能像没发生一样退回去”。</p>
+
+    <div class="caps">
+      <div class="cap"><div class="k">01 / 存档</div><h4>动手前先记一笔</h4>
+        <p>每一轮开始之前，它会给工作区里的文件存一份档；真出问题，照存档还原，不用你手动备份，也不用先提交一次。</p></div>
+      <div class="cap"><div class="k">02 / 还原</div><h4>退回时连文件一起退</h4>
+        <p>不是只删几句对话，而是把这一轮碰过的文件也恢复原样：新建的删掉、改过的还原，连删掉的也尽量找回来。</p></div>
+      <div class="cap"><div class="k">03 / 清单</div><h4>退完告诉你动了什么</h4>
+        <p>删掉了哪些新建文件、还原了哪些、找回了哪些，逐条列出来，你可以自己核对，不用凭记忆猜。</p></div>
+      <div class="cap"><div class="k">04 / 不牵连</div><h4>只回退这一轮的改动</h4>
+        <p>你别的文件、别的会话不受影响；退完还能从那里重新来一遍，别的活照常跑，不用重开一遍。</p></div>
+      <div class="cap"><div class="k">05 / 门禁</div><h4>动手前按规矩来</h4>
+        <p>删文件、装依赖、连外网这类动作，按你设的规矩放行或者先问你——规矩是你定的，随时能改。</p></div>
+      <div class="cap"><div class="k">06 / 喊停</div><h4>随时能停，停得干净</h4>
+        <p>点停止不只是不回话，它派生出去的命令也会一起结束，不留后台残骸，也不会趁你走开偷偷接着跑。</p></div>
+    </div>
+
+    <div class="techline">
+      <div><b>一句话：</b>它像一位会把草稿都留着的同事——你可以放心让他改，因为随时能翻回上一版</div>
+    </div>
+  </section>
+
+  <!-- ============ 13 实现 4 遇到意外 ============ -->
+  <section class="slide" data-label="遇到意外">
+    <div class="head"><div class="eyebrow"><b>放心的来源 04</b>遇到意外</div><div class="brand">XWork · <i>凭什么让人放心</i></div></div>
+    <h2 class="title">出事了它说话</h2>
+    <p class="lead">长期用的工具，评价标准不是“从不出错”，而是“出错时你能一眼看懂发生了什么”。</p>
+
+    <div class="caps">
+      <div class="cap"><div class="k">01 / 半路断了</div><h4>当场告诉你断在哪</h4>
+        <p>任务没跑完就停了，会当场标出来，不会让你对着一个转圈一直等，也不用你自己去翻日志找原因。</p></div>
+      <div class="cap"><div class="k">02 / 久等无果</div><h4>到点算超时，不再干等</h4>
+        <p>长时间没有结果就按超时处理并提醒你，不会一直占着位置，你可以先去干别的，回头再看结果。</p></div>
+      <div class="cap"><div class="k">03 / 网络不顺</div><h4>分开处理，不惊动你</h4>
+        <p>模型连不上会在对话里说明原因；后台的检查失败只悄悄记下，不弹窗打扰，也不会因为一次失败就整个停摆。</p></div>
+      <div class="cap"><div class="k">04 / 启动不了</div><h4>自己先清场</h4>
+        <p>端口被别的程序占着，它会先处理掉再启动，不用你手动去关进程，省得你猜是不是装坏了、要不要重装。</p></div>
+      <div class="cap"><div class="k">05 / 改了没生效</div><h4>保存后回头核一遍</h4>
+        <p>改完设置它会回头确认真的生效了；没生效就自己重启一次，不会停在“看起来生效了”骗你，也不让你白改。</p></div>
+      <div class="cap"><div class="k">06 / 开了多个窗口</div><h4>共用一个后台</h4>
+        <p>关掉一个窗口，其它窗口照常工作；最后一个关掉时才真正收工，数据也不会存成两份，不会互相踩。</p></div>
+    </div>
+
+    <div class="techline">
+      <div><b>共同点：</b>要么给你结果，要么给你原因——你永远不会遇到“点了没反应”的黑箱</div>
+    </div>
+  </section>
+
+  <!-- ============ 14 结语 ============ -->
+  <section class="slide" data-label="结语">
+    <div class="head"><div class="eyebrow"><b>结语</b>它已经能替你做的事</div><div class="brand">XWork · <i>能动手的 AI 工作台</i></div></div>
+    <h2 class="title">你决定，它干活</h2>
+    <p class="lead">这就是今天的样子：你在自己的文件夹里说一句话，剩下的它来，最后你还能验一遍。</p>
+
+    <div class="duo">
+      <div>
+        <div class="duo-k">它替你留下的</div>
+        <ul>
+          <li>每条命令的输入、输出与耗时</li>
+          <li>每一轮改动的影响清单：删了什么、还原了什么</li>
+          <li>每次执行的时间、结果和失败原因</li>
+          <li>你按下停止的那一刻，它停在了哪一步</li>
+        </ul>
+      </div>
+      <div>
+        <div class="duo-k">它替你守住的</div>
+        <ul>
+          <li>动手前的那道门：有风险的事先问你</li>
+          <li>随时能退的那份存档：不满意就回到上一版</li>
+          <li>不出本机的那些数据：密钥、对话、统计都在你电脑里</li>
+          <li>不替你做的那个决定：要不要继续、要不要合并，还是你说了算</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="claims">
+      <div class="c"><b>已经能动手</b><span>读代码、改文件、跑命令、看截图、按时执行——不是给建议，是直接把事情做完。</span></div>
+      <div class="c"><b>已经能放心</b><span>动手前会问、改坏能退、出事会说清楚；数据留在本机，密钥不出门。</span></div>
+      <div class="c"><b>已经能交给别人</b><span>装一次就带着执行能力，团队的做法可以固化成技能，新人照着做就行。</span></div>
+    </div>
+
+    <div class="closing">说到底就一句：<em>你把文件夹交给它，它把活干完，把过程留下</em>——剩下的判断，永远在你手里。</div>
+  </section>
+
+</div>
+
+<nav class="hud">
+  <div class="left"><span id="label">封面</span><span class="hint">← → 翻页 · F 全屏 · Ctrl+P 导出 PDF</span></div>
+  <div class="right">
+    <span id="page">01 / 18</span>
+    <button id="prev" title="上一页">‹</button>
+    <button id="next" title="下一页">›</button>
+  </div>
+</nav>
+
+<script>
+(function () {
+  var stage = document.getElementById('stage');
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var pageEl = document.getElementById('page');
+  var labelEl = document.getElementById('label');
+  var progress = document.getElementById('progress');
+  var cur = 0;
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+
+  function show(n) {
+    cur = Math.max(0, Math.min(slides.length - 1, n));
+    slides.forEach(function (s, i) { s.classList.toggle('active', i === cur); });
+    pageEl.textContent = pad(cur + 1) + ' / ' + pad(slides.length);
+    labelEl.textContent = slides[cur].getAttribute('data-label') || '';
+    progress.style.width = ((cur + 1) / slides.length * 100) + '%';
+    if (history.replaceState) history.replaceState(null, '', '#' + (cur + 1));
+  }
+
+  function fit() {
+    var s = Math.min(window.innerWidth / 1280, (window.innerHeight - 44) / 720);
+    document.documentElement.style.setProperty('--stage-scale', s);
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ' ' ||
+        e.key === 'PageDown' || e.key === 'Enter') { e.preventDefault(); show(cur + 1); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
+      e.preventDefault(); show(cur - 1); }
+    else if (e.key === 'Home') { show(0); }
+    else if (e.key === 'End') { show(slides.length - 1); }
+    else if (e.key === 'f' || e.key === 'F') {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+      else document.exitFullscreen();
+    }
+  });
+
+  document.getElementById('prev').addEventListener('click', function () { show(cur - 1); });
+  document.getElementById('next').addEventListener('click', function () { show(cur + 1); });
+  window.addEventListener('resize', fit);
+  window.addEventListener('hashchange', function () {
+    var n = parseInt((location.hash || '').replace('#', ''), 10);
+    if (!isNaN(n) && n - 1 !== cur) show(n - 1);
+  });
+
+  var start = parseInt((location.hash || '').replace('#', ''), 10);
+  fit();
+  show(isNaN(start) ? 0 : start - 1);
+})();
+</script>
+</body>
+</html>

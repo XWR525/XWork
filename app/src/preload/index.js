@@ -32,6 +32,9 @@ for (const [name, level] of Object.entries(LOG_LEVELS)) {
 }
 
 contextBridge.exposeInMainWorld('xwork', {
+  // 启动就绪握手（设计 v1.4 §5.4/§5.5）：首屏完整 / 渲染异常 → 主进程揭示主窗口
+  uiReady: () => ipcRenderer.send('ui:ready'),
+  uiError: (reason) => ipcRenderer.send('ui:error', reason),
   engineStart: () => ipcRenderer.invoke('engine:start'),
   engineStatus: () => ipcRenderer.invoke('engine:status'),
   engineRestart: () => ipcRenderer.invoke('engine:restart'),
@@ -39,6 +42,8 @@ contextBridge.exposeInMainWorld('xwork', {
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   logOpen: () => ipcRenderer.invoke('log:open'),
   updateCheck: () => ipcRenderer.invoke('update:check'),
+  updateState: () => ipcRenderer.invoke('update:state'),
+  updateMarkSeen: () => ipcRenderer.invoke('update:mark-seen'),
   updateDownload: () => ipcRenderer.invoke('update:download'),
   updateInstall: () => ipcRenderer.invoke('update:install'),
   sessionList: () => ipcRenderer.invoke('session:list'),
@@ -102,6 +107,14 @@ contextBridge.exposeInMainWorld('xwork', {
   taskUpdate: (id, patch) => ipcRenderer.invoke('tasks:update', id, patch),
   taskRemove: (id) => ipcRenderer.invoke('tasks:remove', id),
   taskRunNow: (id) => ipcRenderer.invoke('tasks:run-now', id),
+  // MCP：列表/资源/保存/删除/启停/项目级授权
+  mcpList: () => ipcRenderer.invoke('mcp:list'),
+  mcpRefresh: () => ipcRenderer.invoke('mcp:refresh'),
+  mcpResources: () => ipcRenderer.invoke('mcp:resources'),
+  mcpSave: (draft) => ipcRenderer.invoke('mcp:save', draft),
+  mcpDelete: (id) => ipcRenderer.invoke('mcp:delete', id),
+  mcpToggle: (id, enabled) => ipcRenderer.invoke('mcp:toggle', id, enabled),
+  mcpConsent: (workspace, granted) => ipcRenderer.invoke('mcp:consent', workspace, granted),
   copyText: (text) => clipboard.writeText(text),
   windowMinimize: () => ipcRenderer.send('window:minimize'),
   windowMaximize: () => ipcRenderer.send('window:maximize'),

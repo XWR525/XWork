@@ -22,6 +22,8 @@ const { execSync } = require('node:child_process')
 const { Engine, findGit } = require('./engine')
 const { Bridge } = require('./bridge')
 const { Settings, applyToOpencode, MASK, EFFORT_VARIANTS } = require('./settings')
+const mcp = require('./mcp')
+const splash = require('./splash')
 const { restoreMissingFiles, restoreWorkspaceToSnapshot, collectUndoImpact } = require('./undo')
 const { TaskStore, Scheduler, isValidCron, nextRunAfter, normalizeTask, describeCron } = require('./tasks')
 const { TaskRunner } = require('./task-runner')
@@ -92,9 +94,11 @@ const TRAY_ICON = nativeImage.createFromDataURL(
 // 显示主窗口：最小化则恢复，然后显示并聚焦
 function showMainWindow() {
   if (!win || win.isDestroyed()) return
+  revealOnce('user') // 启动期间托盘/通知点击 → 提前交还主窗口
   if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
+  splash.closeSplash() // 显式立即关（斩断进行中的淡出；boot 后为 no-op）
 }
 
 // Windows 通知：点击恢复主窗口；系统不支持通知时静默忽略
@@ -177,7 +181,20 @@ const taskRunner = new TaskRunner({
   effectiveConfig,
   // 不再注入 ensureGit：任务引擎已关闭快照，任务工作区既不做 git init 也不需要 git 兜底
   mainXdgHome: xdgHome,
-  onStatusChange: () => statsCounters.increment('taskRuns')
+  onStatusChange: () => statsCounters.increment('taskRuns'),
+  // 定时触发无人值守：项目级 MCP 未授权则跳过本次（手动运行由 tasks:run-now 返回 needsProjectMcpConsent）
+  beforeRun: (task) => {
+    const ws = task.workspace || settings.load().workspace || ''
+    if (!ws) return null
+    const proj = mcp.detectProjectServers(ws)
+    if (!proj.servers.length || settings.projectMcpConsented(ws)) return null
+    const names = proj.servers.map((s) => s.name).join(', ')
+    return {
+      skip: true,
+      reason: 'project_mcp_unapproved',
+      summary: '已跳过：项目级 MCP 未授权（' + names + '）'
+    }
+  }
 })
 // 主动重启引擎前的统一忙碌检查：主引擎会话 + 定时任务执行器/等待队列。
 // 返回可直接透传给渲染层的错误对象；空闲时返回 null。
@@ -240,8 +257,55 @@ function wsRecord(dir) {
   wsSave(list)
 }
 
+// ---------- 启动加载界面（设计 v1.4：功能设计文档/启动加载界面设计.md） ----------
+const bootT0 = Date.now()
+const bootId = Math.random().toString(36).slice(2, 6)
+const bootLog = (msg) => console.log(`[boot id=${bootId} pid=${process.pid}] ${msg} t=+${Date.now() - bootT0}ms`)
+splash.setBootLogger(bootLog)
+// bypass：手工 XWORK_NO_SPLASH=1，或带 CDP 调试参数且未显式 XWORK_SPLASH=1
+// （dev.mjs 默认注入 CDP 9222、现有 accept 脚本自启实例也带 CDP → 保持旧行为零改动）
+const splashEnabled = !(
+  process.env.XWORK_NO_SPLASH === '1' ||
+  (app.commandLine.hasSwitch('remote-debugging-port') && process.env.XWORK_SPLASH !== '1')
+)
+let bootRevealed = !splashEnabled // bypass 时视为已揭示，revealOnce 全程 no-op
+let bootTimer = null
+const BOOT_TIMEOUT_MS = (() => {
+  const raw = Number(process.env.XWORK_BOOT_TIMEOUT_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : 20000 // 非法值回退默认
+})()
+
+// 幂等揭示：先显示主窗口再关 splash；ready 走停留+淡出，其余 reason 立即关。
+// 守卫拆分：revealed 纯 return（迟到 ui:ready/ui:error 不打断淡出）；win 销毁才 closeSplash（quit 竞态）。
+function revealOnce(reason) {
+  if (bootRevealed) return
+  if (!win || win.isDestroyed()) {
+    splash.closeSplash()
+    return
+  }
+  bootRevealed = true
+  if (bootTimer) {
+    clearTimeout(bootTimer)
+    bootTimer = null
+  }
+  if (win.isMinimized()) win.restore()
+  if (reason === 'ready') {
+    splash.sendStatus('即将就绪…')
+    win.show()
+    win.focus()
+    bootLog('revealed reason=ready mainShown')
+    splash.beginFadeClose() // dwell 350ms → 淡出 260ms → 关窗（splash.js 管定时器）
+  } else {
+    win.show()
+    win.focus()
+    bootLog(`revealed reason=${reason} mainShown`)
+    splash.closeSplash()
+  }
+}
+
 function createWindow() {
   const w = effectiveConfig().window
+  const bootTheme = settings.public().theme
   // 窗口图标：开发模式取 build/icon.ico（打包安装后 exe 自带图标，该路径不存在则不设）
   const winIconPath = path.join(app.getAppPath(), 'build', 'icon.ico')
   win = new BrowserWindow({
@@ -253,7 +317,10 @@ function createWindow() {
     ...(fs.existsSync(winIconPath) ? { icon: winIconPath } : {}),
     // 无边框自绘标题栏（与暗色 UI 统一），窗口控制由渲染层按钮 + IPC 完成
     frame: false,
-    backgroundColor: w.backgroundColor,
+    // 启动加载界面：隐藏创建，就绪握手后显示；bypass 保持旧的立即显示
+    show: !splashEnabled,
+    // 底色主题驱动（config.window.backgroundColor 已废弃，见 config.js 注释）；非法值回退 light
+    backgroundColor: splash.THEME_BG[bootTheme] ?? splash.THEME_BG.light,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -263,14 +330,27 @@ function createWindow() {
       backgroundThrottling: false
     }
   })
+  // 首帧前注入主题：index.html 内联脚本读 ?theme= 写 data-theme（先于 bundle 执行）
   if (process.env.ELECTRON_RENDERER_URL) {
-    win.loadURL(process.env.ELECTRON_RENDERER_URL)
+    const u = new URL(process.env.ELECTRON_RENDERER_URL)
+    u.searchParams.set('theme', bootTheme)
+    win.loadURL(u.toString())
   } else {
-    win.loadFile(path.join(__dirname, '../renderer/index.html'))
+    win.loadFile(path.join(__dirname, '../renderer/index.html'), { query: { theme: bootTheme } })
   }
   win.webContents.on('did-finish-load', () => {
     win.webContents.send('engine:event', { type: 'app.ready', properties: {} })
   })
+  // 启动兜底（仅 splash 开启时）：20s 超时 / 加载失败 / 渲染崩溃 → 交还主窗口真实状态
+  if (splashEnabled) {
+    bootTimer = setTimeout(() => revealOnce('timeout'), BOOT_TIMEOUT_MS)
+    bootLog(`boot timeout armed=${BOOT_TIMEOUT_MS}ms`)
+    win.webContents.on('did-fail-load', (_e, errorCode) => {
+      if (errorCode !== -3) revealOnce('fail-load') // -3 = ABORTED（正常导航中断）
+    })
+    win.webContents.on('render-process-gone', () => revealOnce('crash'))
+    win.webContents.on('unresponsive', () => revealOnce('crash'))
+  }
   // 开发者工具：主进程没有注册任何加速键（autoHideMenuBar + 无自定义菜单），
   // 默认的 F12 / Ctrl+Shift+I 在打包版里不生效 → 这里显式接上，便于排查渲染问题。
   // 排查完可随时删掉（不影响功能）。
@@ -375,6 +455,11 @@ function removeAgentsBridgeEverywhere(reason) {
 // 顺序是硬约束：ensureAgentsBridge 必须在 engine.start() 【之前】，
 // 因为引擎只在 Location 激活时扫描 .opencode —— 先起引擎再建链会白跑一轮。
 async function startEngineWithBridge(opts) {
+  // 测试专用（验收 §8.1-7）：强制引擎启动失败。注入点在函数入口，对 whenReady /
+  // engine:start / force 重启等全部调用方同时生效（只注入 whenReady 会让渲染层真把引擎起起来）。
+  if (process.env.XWORK_FORCE_ENGINE_FAIL === '1') {
+    throw new Error('XWORK_FORCE_ENGINE_FAIL: 测试注入的引擎启动失败')
+  }
   // 工作区以设置为准：engine.workspace() 在未选择时返回 null（不再回退 process.cwd()），
   // 这里仍显式排除应用启动目录，避免历史调用把安装目录设成 cwd 后继续沿用。
   const cwdFallback = process.cwd()
@@ -419,6 +504,7 @@ async function startEngineWithBridge(opts) {
   const st = await engine.start(opts)
   await syncEngineGeneration('engine.start') // 世代号：仅当进程真的换了才自增（复用不增）
   scheduleAgentsSelfCheck(ws) // 阶段 5 接入：异步、可取消、不阻塞 start 返回
+  splash.sendStatus('正在载入工作区…') // 启动里程碑（splash 已关时 no-op）
   return st
 }
 
@@ -568,7 +654,16 @@ app.whenReady().then(async () => {
     }
   })
   bridge = new Bridge(effectiveConfig().enginePort, { password: engine.password }) // 与引擎共用派生密码（Basic Auth）
+  if (splashEnabled) {
+    splash.createSplash(settings.public().theme, app.getVersion())
+    bootLog(`splash shown theme=${settings.public().theme}`)
+    // 初始文案入队，splash did-finish-load 后 flush（防首条丢失竞态）
+    splash.sendStatus(ws ? '正在启动引擎…' : '正在准备界面…')
+  } else {
+    bootLog('bypass: splash disabled (legacy immediate show)')
+  }
   createWindow()
+  bootLog(splashEnabled ? 'main created (hidden)' : 'main created (visible, bypass)')
   createTray()
   try {
     applyToOpencode(opencodeConfig, settings) // 保证 provider 段与设置一致
@@ -595,12 +690,24 @@ app.whenReady().then(async () => {
   for (const t of taskStore.list()) {
     if (t.schedule === '@startup') taskStore.remove(t.id)
   }
+  // 每周静默检查更新（仅打包版；结果只落盘并让标题栏亮红点，不弹窗、不下载）
+  startSilentUpdateCheck()
 })
 
 ipcMain.handle('engine:start', async () => {
   const st = await startEngineWithBridge()
   if (st.running) startGlobalWatch()
   return st
+})
+
+// 启动就绪握手（设计 v1.4 §5.4/§5.5）：渲染层首屏完整 → ready；渲染异常 → error 立即交还
+ipcMain.on('ui:ready', () => {
+  bootLog('ui:ready')
+  revealOnce('ready')
+})
+ipcMain.on('ui:error', (_e, reason) => {
+  bootLog(`ui:error reason=${reason}`)
+  revealOnce('error')
 })
 
 // 引擎状态 + 世代号（渲染层首帧即可对齐世代，见设计 §10.2 O2=A）
@@ -717,8 +824,16 @@ if (app.isPackaged) {
   }
 }
 
-// 更新事件经现有 engine:event 通道推送渲染层（type 为 update.*，供设置页展示）
+// 更新事件经现有 engine:event 通道推送渲染层（type 为 update.*，供设置页/标题栏展示）
 function sendUpdateEvent(evt, data) {
+  // 持久化「发现的新版本」必须在推送之前：标题栏红点与「关于」页标记都以这份状态为准，
+  // 且重启后要能恢复（不能只在内存里）。
+  if (evt === 'update-available' && data?.version) {
+    const newer = compareVersions(data.version, app.getVersion()) > 0
+    saveUpdateCheck({ latest: newer ? String(data.version) : '' })
+  } else if (evt === 'update-not-available') {
+    saveUpdateCheck({ latest: '' })
+  }
   if (!win || win.isDestroyed()) return
   let properties = {}
   if (evt === 'update-available' || evt === 'update-downloaded') {
@@ -729,6 +844,70 @@ function sendUpdateEvent(evt, data) {
     properties = { message: data?.message || String(data || '未知错误') }
   }
   win.webContents.send('engine:event', { type: `update.${evt}`, properties })
+}
+
+// ===== 更新检查状态（标题栏红点 / 每周静默检查）=====
+// 逐段数值比较：'0.7.10' > '0.7.9'（字符串比较会得出相反结论）
+function compareVersions(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.')
+  const pb = String(b || '').replace(/^v/i, '').split('.')
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (parseInt(pa[i], 10) || 0) - (parseInt(pb[i], 10) || 0)
+    if (d) return d > 0 ? 1 : -1
+  }
+  return 0
+}
+
+function updateCheckState() {
+  const s = (settings.load().updateCheck || {})
+  return {
+    lastAt: Number(s.lastAt) || 0,
+    latest: String(s.latest || ''),
+    seen: String(s.seen || '')
+  }
+}
+
+function saveUpdateCheck(patch) {
+  const next = { ...updateCheckState(), ...patch }
+  settings.save({ updateCheck: next })
+  return next
+}
+
+// ===== 每周静默检查 =====
+// 为什么不用单个 7 天定时器：应用经常被关闭/重启，定时器会丢；睡眠也会错过触发时刻。
+// 这里用「每 6h 判一次：距上次检查 ≥7 天才真正请求」，重启后靠 lastAt 续上节奏。
+const SILENT_CHECK_TICK_MS = 6 * 60 * 60 * 1000
+const SILENT_CHECK_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000
+const SILENT_CHECK_FIRST_DELAY_MS = 30 * 1000
+let silentCheckTimer = null
+let silentCheckBusy = false
+
+async function silentUpdateTick() {
+  if (!updater || silentCheckBusy) return
+  const st = updateCheckState()
+  if (Date.now() - st.lastAt < SILENT_CHECK_INTERVAL_MS) return
+  silentCheckBusy = true
+  saveUpdateCheck({ lastAt: Date.now() }) // 先记时刻：即使请求失败，也不会每 6h 反复重试打爆更新源
+  try {
+    const tag = await pointUpdaterAtInternalLatest()
+    await updater.checkForUpdates() // 结果经 update-available / update-not-available 事件落盘
+    console.log('[update] 静默周检完成，更新源 tag =', tag)
+  } catch (e) {
+    console.warn('[update] 静默周检失败（已忽略）:', e.message)
+  } finally {
+    silentCheckBusy = false
+  }
+}
+
+function startSilentUpdateCheck() {
+  if (!updater) return // 开发模式（未打包）没有 app-update.yml，跳过
+  setTimeout(() => {
+    silentUpdateTick()
+  }, SILENT_CHECK_FIRST_DELAY_MS)
+  silentCheckTimer = setInterval(() => {
+    silentUpdateTick()
+  }, SILENT_CHECK_TICK_MS)
+  silentCheckTimer.unref?.() // 不阻止进程退出
 }
 
 // 更新源：内网 Gitea 发布仓库。Gitea 不是 electron-updater 的内置 provider，
@@ -753,6 +932,8 @@ async function pointUpdaterAtInternalLatest() {
 ipcMain.handle('update:check', async () => {
   if (!updater) return { ok: false, disabled: true }
   try {
+    // 手动检查也计入周检节奏：否则刚手动查完，静默检查可能立刻再查一次
+    saveUpdateCheck({ lastAt: Date.now() })
     const tag = await pointUpdaterAtInternalLatest()
     console.log(`[update] 内网更新源已指向 ${tag}`)
     await updater.checkForUpdates()
@@ -760,6 +941,26 @@ ipcMain.handle('update:check', async () => {
   } catch (e) {
     return { ok: false, error: e.message || '检查更新失败' }
   }
+})
+
+// 更新状态查询：渲染层启动时用它恢复红点（不必等一次检查）。
+// 顺手清掉陈旧记录：远端版本已不高于当前版本（用户装上了），就不再视为「有新版本」。
+ipcMain.handle('update:state', () => {
+  const st = updateCheckState()
+  const current = app.getVersion()
+  let latest = st.latest
+  if (latest && compareVersions(latest, current) <= 0) {
+    latest = ''
+    saveUpdateCheck({ latest: '' })
+  }
+  return { ok: true, current, latest, seen: st.seen, lastAt: st.lastAt, enabled: !!updater }
+})
+
+// 标记「已查看」：标题栏点击版本号、进入设置-关于都会调用，清掉红点
+ipcMain.handle('update:mark-seen', () => {
+  const st = updateCheckState()
+  if (st.latest && st.seen !== st.latest) saveUpdateCheck({ seen: st.latest })
+  return { ok: true, seen: st.latest }
 })
 
 ipcMain.handle('update:download', async () => {
@@ -1379,9 +1580,11 @@ ipcMain.handle('model:test', async (_e, { groupId, baseURL, apiKey } = {}) => {
   let key = typeof apiKey === 'string' ? apiKey : ''
   if (groupId) {
     const g = settings.groupById(groupId)
+    // 组可能尚未保存（刚添加、还没点「保存并生效」）：此时渲染层会把草稿 baseURL/key 一起传过来，
+    // 只要拿到 url 就能测，不该因为查不到已保存组而直接报「模型组不存在」。
     if (!g && !url) return { ok: false, error: '模型组不存在' }
-    if (!url) url = g.baseURL
-    if (!key) key = g.apiKey
+    if (!url && g) url = g.baseURL
+    if (!key && g) key = g.apiKey
   }
   if (!url) return { ok: false, error: '缺少 Base URL' }
   let modelsUrl
@@ -1642,6 +1845,221 @@ ipcMain.handle('settings:save', async (_e, raw, restart = true) => {
   }
   return { ok: true, applied: 'restart', reason: hot.reason }
 })
+
+// ---- MCP（功能设计文档/MCP功能设计.md v1.8）----
+// 快照：设置里的服务器（掩码）+ 引擎实时状态 + 项目级服务器（只读）+ 资源目录
+async function mcpSnapshot() {
+  const ws = settings.load().workspace || ''
+  const managed = mcp.maskServers(settings.load().mcpServers || [])
+  const project = ws ? mcp.detectProjectServers(ws) : { servers: [], unreadable: [] }
+  const projectNames = new Set(project.servers.map((s) => s.name))
+  let engineServers = []
+  let resources = { resources: [], templates: [] }
+  let st = { running: false, version: null }
+  try {
+    st = await engine.status()
+  } catch {
+    /* 引擎未启动 */
+  }
+  if (st.running && ws) {
+    try {
+      engineServers = (await bridge.mcpList(ws)) || []
+    } catch (e) {
+      console.warn('[mcp] 读取服务器列表失败:', e.message)
+    }
+    try {
+      resources = (await bridge.mcpResources(ws)) || resources
+    } catch {
+      /* 资源目录失败不影响列表 */
+    }
+  }
+  const statusOf = new Map((engineServers || []).map((s) => [s.name, s.status || null]))
+  const managedNames = new Set(managed.map((s) => s.name))
+  const servers = managed.map((s) => ({
+    ...s,
+    managed: true,
+    source: 'xwork',
+    project: projectNames.has(s.name),
+    status: statusOf.get(s.name) || null
+  }))
+  for (const row of engineServers || []) {
+    if (managedNames.has(row.name)) continue
+    servers.push({
+      id: '',
+      name: row.name,
+      managed: false,
+      source: projectNames.has(row.name) ? 'project' : 'external',
+      project: projectNames.has(row.name),
+      enabled: row.status?.status !== 'disabled',
+      type: 'unknown',
+      status: row.status || null
+    })
+  }
+  for (const p of project.servers) {
+    if (servers.some((s) => s.name === p.name)) continue
+    servers.push({
+      id: '',
+      name: p.name,
+      managed: false,
+      source: 'project',
+      project: true,
+      enabled: true,
+      type: 'unknown',
+      file: p.file,
+      status: null
+    })
+  }
+  return {
+    ok: true,
+    workspace: ws,
+    engine: { running: !!st.running, version: st.version || null },
+    consent: ws ? settings.projectMcpConsented(ws) : false,
+    servers,
+    resources,
+    projectUnreadable: project.unreadable || []
+  }
+}
+
+// MCP 变更串行化：避免 save/delete/toggle 并发触发多次 reload（reload 是全局动作）
+let mcpChain = Promise.resolve()
+function mcpSerialized(fn) {
+  const run = mcpChain.then(fn, fn)
+  mcpChain = run.catch(() => {})
+  return run
+}
+
+// 等引擎可请求（重启刚拉起时端口可能还没就绪）
+async function waitEngineReachable(ws, ms = 12_000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    try {
+      await bridge.mcpList(ws)
+      return true
+    } catch {
+      await new Promise((r) => setTimeout(r, 300))
+    }
+  }
+  return false
+}
+
+ipcMain.handle('mcp:list', () => mcpSnapshot())
+ipcMain.handle('mcp:refresh', () => mcpSnapshot())
+ipcMain.handle('mcp:resources', async () => {
+  const ws = settings.load().workspace || ''
+  if (!ws) return { resources: [], templates: [] }
+  return (await bridge.mcpResources(ws)) || { resources: [], templates: [] }
+})
+
+ipcMain.handle('mcp:consent', (_e, workspace, granted) => {
+  if (!workspace) return { ok: false, error: '缺少工作区' }
+  settings.setProjectMcpConsent(workspace, granted === true)
+  return { ok: true, consent: settings.projectMcpConsented(workspace) }
+})
+
+// 保存（新增或编辑）：写设置 → 投影 → reload/重启 → 等就绪
+ipcMain.handle('mcp:save', async (_e, draft) => {
+  const ws = settings.load().workspace || ''
+  if (!ws) return { ok: false, error: '请先选择工作区' }
+  const nameErr = mcp.validateName(draft?.name)
+  if (nameErr) return { ok: false, error: nameErr }
+  const prev = settings.load().mcpServers || []
+  const dup = prev.some((s) => s.name === draft.name && s.id !== draft.id)
+  if (dup) return { ok: false, error: '已存在同名服务器' }
+  const rawNext = draft.id ? prev.map((s) => (s.id === draft.id ? draft : s)) : prev.concat([draft])
+  let next
+  try {
+    next = mcp.sanitizeServers(rawNext, prev)
+  } catch (e) {
+    return { ok: false, error: '配置解析失败：' + (e.message || e) }
+  }
+  const saved = next.find((s) => s.name === draft.name)
+  if (!saved) return { ok: false, error: '配置不合法（本地服务器需要命令，远程需要 http(s) URL）' }
+  const needRestart = mcp.secretsChanged(prev, next)
+  if (needRestart) {
+    const blocked = engineWorkBlocked('保存并应用 MCP 配置')
+    if (blocked) return blocked
+  } else if (draft.ackPermissions !== true) {
+    // 纯 reload 不打断运行中的会话，但会取消其它会话里等待中的权限/表单（OpenAPI 原文）
+    try {
+      const pending = await bridge.listPermissionRequests(ws)
+      if (pending.length) {
+        return { ok: false, needsPermissionAck: true, pending: pending.length }
+      }
+    } catch {
+      /* 查询失败不阻断保存 */
+    }
+  }
+  return mcpSerialized(async () => {
+    settings.save({ mcpServers: next })
+    applyToOpencode(opencodeConfig, settings)
+    let applied = 'none'
+    try {
+      const st = await engine.status()
+      if (!st.running) return { ok: true, applied: 'idle', server: mcp.maskServers([saved])[0] }
+      if (needRestart) {
+        await engine.stop()
+        await startEngineWithBridge({ force: true })
+        applied = 'restart'
+      } else {
+        await bridge.locationReload(20_000)
+        applied = 'reload'
+      }
+      if (!(await waitEngineReachable(ws))) {
+        return { ok: true, applied, pending: true, server: mcp.maskServers([saved])[0] }
+      }
+      const ready = await bridge.waitForMcpReady([saved.name], ws, 15_000)
+      return { ok: true, applied, ready, server: mcp.maskServers([saved])[0] }
+    } catch (e) {
+      console.error('[mcp] 应用配置失败:', e.message)
+      const timeout = /timeout/i.test(e.message || '')
+      return {
+        ok: timeout,
+        applied,
+        pending: timeout,
+        warning: timeout ? '配置已写入，引擎仍在应用' : undefined,
+        error: timeout ? undefined : '配置已保存，但应用失败：' + (e.message || e)
+      }
+    }
+  })
+})
+
+// 删除 / 启停：写设置 → 投影 → reload（无密钥变更，不重启）
+async function mcpApply(mutate) {
+  const ws = settings.load().workspace || ''
+  if (!ws) return { ok: false, error: '请先选择工作区' }
+  return mcpSerialized(async () => {
+    const prev = settings.load().mcpServers || []
+    const next = mutate(prev)
+    settings.save({ mcpServers: next })
+    applyToOpencode(opencodeConfig, settings)
+    try {
+      const st = await engine.status()
+      if (!st.running) return { ok: true, applied: 'idle' }
+      const blocked = engineWorkBlocked('应用 MCP 配置')
+      if (blocked) return blocked
+      if (!(await waitEngineReachable(ws))) return { ok: true, applied: 'pending-engine' }
+      try {
+        await bridge.locationReload(20_000)
+        return { ok: true, applied: 'reload' }
+      } catch (e) {
+        const timeout = /timeout/i.test(e.message || '')
+        return timeout
+          ? { ok: true, applied: 'reload', pending: true, warning: '引擎仍在应用配置' }
+          : { ok: false, error: '配置已保存，但应用失败：' + (e.message || e) }
+      }
+    } catch (e) {
+      return { ok: false, error: '配置已保存，但应用失败：' + (e.message || e) }
+    }
+  })
+}
+
+ipcMain.handle('mcp:delete', (_e, id) =>
+  mcpApply((prev) => prev.filter((s) => s.id !== id))
+)
+
+ipcMain.handle('mcp:toggle', (_e, id, enabled) =>
+  mcpApply((prev) => prev.map((s) => (s.id === id ? { ...s, enabled: enabled !== false } : s)))
+)
 
 // ---- 图片附件入参校验（不信任渲染层；与渲染层 imageAttach.mjs 的常量保持一致）----
 // 单位是「data URL 字符长度」（≈ base64 膨胀后的字符数），与渲染层用同一把尺子，
@@ -1923,6 +2341,10 @@ ipcMain.handle('skill:uninstall', async (_e, slug) => {
 })
 
 app.on('window-all-closed', () => {
+  if (bootTimer) {
+    clearTimeout(bootTimer)
+    bootTimer = null
+  }
   if (process.platform !== 'darwin') app.quit()
 })
 
@@ -1970,6 +2392,12 @@ function unregisterEngineInstance() {
 app.on('before-quit', () => {
   isQuitting = true
   sseActive = false
+  // 启动加载界面确定性清理：关 splash + 清 boot 定时器（splash 无 close 拦截，不会阻塞退出）
+  splash.closeSplash()
+  if (bootTimer) {
+    clearTimeout(bootTimer)
+    bootTimer = null
+  }
   // 多实例共享引擎：仅当自己是最后一个存活实例时才停止引擎，否则其它 XWork 仍在使用共享服务
   if (unregisterEngineInstance() === 0) {
     engine?.stop()
@@ -2132,6 +2560,19 @@ ipcMain.handle('tasks:remove', async (_e, id) => {
 ipcMain.handle('tasks:run-now', async (_e, id) => {
   const cur = taskStore.get(id)
   if (!cur) throw new Error('任务不存在')
+  // 项目级 MCP 授权门：未授权时不启动（渲染层负责弹确认并写授权后重试）
+  {
+    const ws = cur.workspace || settings.load().workspace || ''
+    const proj = ws ? mcp.detectProjectServers(ws) : { servers: [] }
+    if (proj.servers.length && !settings.projectMcpConsented(ws)) {
+      return {
+        ok: false,
+        needsProjectMcpConsent: true,
+        workspace: ws,
+        servers: proj.servers
+      }
+    }
+  }
   if (taskScheduler.isRunning(id)) throw new Error('任务正在进行，无法执行')
   taskScheduler.markRunning(id)
   try {

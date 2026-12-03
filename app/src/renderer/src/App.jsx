@@ -5,6 +5,7 @@ import hljs from 'highlight.js/lib/common'
 import markedKatex from 'marked-katex-extension'
 import ABOUT_LOGO from './assets/logo.svg'
 import { advanceTypewriterBurst, TW_TICK_MS } from './typewriter.mjs'
+import McpPage from './McpPage.jsx'
 import {
   DOWNSCALE_FACTOR,
   DOWNSCALE_STEPS,
@@ -25,6 +26,8 @@ import {
 } from './imageAttach.mjs'
 import { easeInOutCubic, iconSize, MORPH_MS, rotateDeg, shapePoints, SIZE_SEND } from './sendButtonMorph.mjs'
 import {
+  ArrowDownToLine,
+  BadgeQuestionMark,
   Bot,
   Brain,
   CalendarClock,
@@ -50,6 +53,13 @@ import {
   FileLock2,
   FileSpreadsheet,
   FileTerminal,
+  CircleStop,
+  FilePen,
+  FilePlus,
+  FolderSearch,
+  ListTodo,
+  Loader,
+  MessageCircleQuestion,
   FileText,
   FileVideo,
   Flag,
@@ -72,10 +82,13 @@ import {
   Pencil,
   Pin,
   Play,
+  Power,
   Plus,
   Puzzle,
+  Plug,
   Rocket,
   RotateCcw,
+  RefreshCw,
   RotateCwClock,
   Search,
   Settings,
@@ -112,6 +125,7 @@ import {
   safeAgentColor,
   pollDecision,
   busyHintText,
+  busyHintIcon,
   PHASE
 } from './subagentModel.mjs'
 import {
@@ -168,8 +182,15 @@ const revealProgressByMessage = new Map()
 // 聊天内容列宽度（消息列表 + 输入框共用）
 const CHAT_COL_DEFAULT = 840
 const CHAT_COL_MIN = 720
-const CHAT_COL_MAX = 1200
+const CHAT_COL_ABS_MAX = 2600 // 仅用于本地存储兜底；实际上限由对话区宽度动态计算
 const CHAT_COL_GUTTER = 32
+
+// 列宽动态上限：对话区越宽允许越宽（约 86%），始终保留最小留白；窄屏回落 MIN
+const chatColMaxOf = (areaWidth) => {
+  const w = Number(areaWidth) || 0
+  if (!Number.isFinite(w) || w <= 0) return CHAT_COL_DEFAULT
+  return Math.max(CHAT_COL_MIN, Math.min(Math.round(w * 0.86), w - CHAT_COL_GUTTER))
+}
 
 marked.setOptions({ gfm: true, breaks: true })
 
@@ -559,6 +580,21 @@ async function compressImageFile(file) {
   } finally {
     bitmap.close?.()
   }
+}
+
+// 已保存模型组的 API Key 在设置快照里是掩码（主进程 settings.js 的 MASK，形如 '••••••'）。
+// 用「整串都是圆点」判断而不是比对固定文案：掩码位数将来变了也不会误判。
+const isMaskedApiKey = (k) => typeof k === 'string' && k.length > 0 && /^•+$/.test(k)
+
+// 版本号逐段数值比较（'0.7.10' > '0.7.9'；直接字符串比较会判反）
+function compareVersion(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.')
+  const pb = String(b || '').replace(/^v/i, '').split('.')
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (parseInt(pa[i], 10) || 0) - (parseInt(pb[i], 10) || 0)
+    if (d) return d > 0 ? 1 : -1
+  }
+  return 0
 }
 
 // 将引擎返回的消息数组规范化为渲染结构
@@ -997,6 +1033,74 @@ function WorkspaceGate({ onPick, onOpen, recent, switching }) {
   )
 }
 
+// 「AI 正在生成回复」提示：Lucide 风格 8 线 loader（顺时针逐个闪烁）+ 动态省略号
+// 状态图标映射（与问卷回答串一致）：kebab-case → Lucide 组件
+const BUSY_HINT_ICONS = {
+  'circle-stop': CircleStop,
+  loader: Loader,
+  'badge-question-mark': BadgeQuestionMark,
+  bot: Bot,
+  'file-text': FileText,
+  'file-plus': FilePlus,
+  'file-pen': FilePen,
+  'folder-search': FolderSearch,
+  search: Search,
+  terminal: Terminal,
+  globe: Globe,
+  'list-checks': ListChecks,
+  'list-todo': ListTodo,
+  'message-circle-question': MessageCircleQuestion,
+  wrench: Wrench,
+  plug: Plug
+}
+
+// 非生成态的状态图标（生成态用 GeneratingHint 的 8 线 loader）
+function BusyHintIcon({ step, stopping }) {
+  const name = busyHintIcon(step, stopping)
+  const Icon = name ? BUSY_HINT_ICONS[name] : null
+  return Icon ? <Icon size={14} strokeWidth={2} aria-hidden="true" /> : null
+}
+
+const GEN_BLADES = [
+  'M12 2v4',
+  'm16.2 7.8 2.9-2.9',
+  'M18 12h4',
+  'm16.2 16.2 2.9 2.9',
+  'M12 18v4',
+  'm4.9 19.1 2.9-2.9',
+  'M2 12h4',
+  'm4.9 4.9 2.9 2.9'
+]
+
+function GeneratingHint() {
+  const [dots, setDots] = useState(1)
+  useEffect(() => {
+    const timer = setInterval(() => setDots((d) => (d % 3) + 1), 420)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <>
+      <svg
+        className="gen-loader"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        {GEN_BLADES.map((d, i) => (
+          <path key={i} d={d} style={{ animationDelay: `${i * 125}ms` }} />
+        ))}
+      </svg>
+      <span>
+        AI 正在生成回复<span className="gen-dots">{'.'.repeat(dots)}</span>
+      </span>
+    </>
+  )
+}
+
 export default function App() {
   const [engine, setEngine] = useState({ running: false, version: null, port: 4096 })
   const [engineError, setEngineError] = useState('')
@@ -1096,6 +1200,7 @@ export default function App() {
   const [page, setPage] = useState('chat') // 主视图：chat（Work）| tasks（定时任务）| hub（Skill Hub）| settings（设置）
   const [settingsResetKey, setSettingsResetKey] = useState(0) // 设置页「取消」时递增：丢弃草稿并重新挂载
   const [settingsVisited, setSettingsVisited] = useState(false) // 首次进入设置后才挂载（保证拿到最新设置快照）
+  const [settingsTabRequest, setSettingsTabRequest] = useState(null) // 外部请求切到某页签：{tab, at}
   const [skills, setSkills] = useState([]) // 技能列表（来自本地技能服务，按 sort_order 升序）
   const [skillLoading, setSkillLoading] = useState(false)
   const [skillError, setSkillError] = useState('')
@@ -1113,7 +1218,9 @@ export default function App() {
   // 已保存的权限配置（自动应答兜底用）：onEvent 回调是 [ ] 闭包，必须经 ref 读取最新值
   const permCfgRef = useRef(null)
   const [appInfo, setAppInfo] = useState(null) // 应用版本信息（「关于」面板）
-  const [theme, setTheme] = useState('light') // 界面主题：dark | light
+  // 界面主题：dark | light。初值取 index.html 内联脚本的首帧注入值（?theme=，设计 v1.4 §5.3）——
+  // 若仍写死 'light'，挂载 effect 会在 getTheme 返回前把注入的 dark 覆盖回去（白闪根因之一）
+  const [theme, setTheme] = useState(() => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'))
   // 流式正文揭示档位：emerge = 浮现（默认）| typewriter = 打字机。纯渲染层偏好，切换即时生效（§5.6）
   const [streamReveal, setStreamReveal] = useState('emerge')
   const [modelSel, setModelSel] = useState(null) // 当前会话选择的模型 {providerID, modelID}，null = 未选择（发送前必须有效）
@@ -1149,6 +1256,9 @@ export default function App() {
   const [workspace, setWorkspace] = useState('')
   // 首次同步完成前不显示「选择工作区」页，避免已有工作区的用户看到闪屏
   const [workspaceReady, setWorkspaceReady] = useState(false)
+  // 启动就绪握手（设计 v1.4 §5.4）：agents 门控 3s 上限到期的标志 + 一次性发送守卫
+  const [agentsGateExpired, setAgentsGateExpired] = useState(false)
+  const uiReadySentRef = useRef(false)
   const [gateWs, setGateWs] = useState([]) // 选择工作区页的最近使用（最多 3 个）
   const [wsChildren, setWsChildren] = useState({}) // 目录绝对路径 -> [{name,type}]
   const [expandedDirs, setExpandedDirs] = useState({}) // 已展开目录绝对路径 -> true
@@ -1167,7 +1277,7 @@ export default function App() {
       const raw = localStorage.getItem('xwork-chat-col-width')
       if (raw != null) {
         const n = Number(raw)
-        if (Number.isFinite(n)) return Math.min(CHAT_COL_MAX, Math.max(CHAT_COL_MIN, n))
+        if (Number.isFinite(n)) return Math.min(CHAT_COL_ABS_MAX, Math.max(CHAT_COL_MIN, n))
       }
     } catch {}
     return CHAT_COL_DEFAULT
@@ -1186,6 +1296,8 @@ export default function App() {
   const chatPaneRef = useRef(null) // Work 整页容器（常驻挂载，切页只切换可见性）
   const listStickRef = useRef(true) // 对话区是否贴底：上滑即 false，滚回底部自动恢复
   const lastScrollTopRef = useRef(0) // 上一次 scrollTop：判定「用户是否真的往上滚」（见 onListScroll）
+  // 点击「新消息」后到滑动结束前为 true：期间即使有新内容也**不**重新显示气泡（用户反馈会闪一下再出现）
+  const hintSuppressRef = useRef(false)
   // 命令卡片展开/收起期间暂停程序化贴底：高度过渡只改变 scrollHeight，不移动 scrollTop。
   const scrollSuppressUntilRef = useRef(0)
   const scrollResumeTimerRef = useRef(null)
@@ -1408,6 +1520,141 @@ export default function App() {
   }, [])
 
   const api = window.xwork
+
+  // ── 更新检查（标题栏版本号按钮 + 设置-关于共用同一份状态）────────────────────
+  // 状态机原先在 SettingsPanel 内部；提到 App 后标题栏也能驱动/读取，避免两处各自请求、结论打架。
+  const [update, setUpdate] = useState({ status: 'idle' })
+  // 红点依据：主进程持久化的 { latest, seen } 与当前版本比较（重启后仍能恢复）
+  const [updateMeta, setUpdateMeta] = useState({ current: '', latest: '', seen: '' })
+  // 标题栏气泡：null | { kind:'checking'|'latest'|'available'|'error', version?, message? }
+  const [verBubble, setVerBubble] = useState(null)
+  const verBubbleOpenRef = useRef(false) // 只有用户点开过气泡，状态变化才驱动气泡（静默检查不弹）
+  const verBubbleTimerRef = useRef(null)
+
+  const refreshUpdateMeta = useCallback(async () => {
+    try {
+      const r = await api.updateState()
+      if (r?.ok) {
+        setUpdateMeta({ current: r.current || '', latest: r.latest || '', seen: r.seen || '' })
+      }
+    } catch {
+      /* 状态查询失败不影响主流程 */
+    }
+  }, [api])
+
+  // 订阅 update.* 事件：驱动状态机，并在「发现新版本」后刷新红点依据
+  useEffect(() => {
+    refreshUpdateMeta()
+    const off = api.onEvent((evt) => {
+      if (!evt.type || !evt.type.startsWith('update.')) return
+      const t = evt.type.slice('update.'.length)
+      const p = evt.properties || {}
+      if (t === 'checking-for-update') setUpdate({ status: 'checking' })
+      else if (t === 'update-available') {
+        setUpdate({ status: 'available', version: p.version })
+        // 气泡正开着（用户刚点的检查）时，新版本等同于「已查看」，避免红点又冒出来
+        const done = verBubbleOpenRef.current ? api.updateMarkSeen().catch(() => {}) : Promise.resolve()
+        done.finally(() => refreshUpdateMeta())
+      } else if (t === 'update-not-available') {
+        setUpdate({ status: 'latest' })
+        refreshUpdateMeta()
+      } else if (t === 'download-progress') {
+        setUpdate((u) => ({ ...u, status: 'downloading', percent: Math.round(p.percent || 0) }))
+      } else if (t === 'update-downloaded') {
+        setUpdate((u) => ({ ...u, status: 'downloaded', version: p.version || u.version }))
+      } else if (t === 'error') {
+        setUpdate({ status: 'error', message: p.message || '更新过程出错' })
+      }
+    })
+    return off
+  }, [api, refreshUpdateMeta])
+
+  const doCheckUpdate = useCallback(async () => {
+    setUpdate({ status: 'checking' })
+    const r = await api.updateCheck()
+    // 开发模式下主进程未启用 autoUpdater，返回 disabled：仍走 error 态并给明确文案
+    if (!r.ok) setUpdate({ status: 'error', message: r.disabled ? '开发模式下不可用，请使用安装版验证' : r.error })
+  }, [api])
+
+  const markUpdateSeen = useCallback(async () => {
+    try {
+      const r = await api.updateMarkSeen()
+      if (r?.ok) setUpdateMeta((m) => ({ ...m, seen: r.seen || m.latest }))
+    } catch {
+      /* 忽略 */
+    }
+  }, [api])
+
+  const closeVerBubble = useCallback(() => {
+    if (verBubbleTimerRef.current) {
+      clearTimeout(verBubbleTimerRef.current)
+      verBubbleTimerRef.current = null
+    }
+    verBubbleOpenRef.current = false
+    setVerBubble(null)
+  }, [])
+
+  // 气泡跟随状态机：检查中 / 已是最新（3 秒自动消失）/ 发现新版本 / 失败（5 秒自动消失）
+  useEffect(() => {
+    if (!verBubbleOpenRef.current) return
+    if (verBubbleTimerRef.current) {
+      clearTimeout(verBubbleTimerRef.current)
+      verBubbleTimerRef.current = null
+    }
+    const s = update.status
+    if (s === 'checking') {
+      setVerBubble({ kind: 'checking' })
+    } else if (s === 'latest') {
+      setVerBubble({ kind: 'latest' })
+      verBubbleTimerRef.current = setTimeout(closeVerBubble, 3000)
+    } else if (s === 'available' || s === 'downloaded') {
+      setVerBubble({ kind: 'available', version: update.version })
+    } else if (s === 'error') {
+      setVerBubble({ kind: 'error', message: update.message || '检查失败' })
+      verBubbleTimerRef.current = setTimeout(closeVerBubble, 5000)
+    }
+  }, [update, closeVerBubble])
+
+  // 点版本号 = 一次检查更新；同时清红点（点开即视为已查看）
+  const onVersionClick = useCallback(() => {
+    if (verBubbleOpenRef.current && verBubble?.kind === 'checking') return // 检查中忽略重复点击
+    verBubbleOpenRef.current = true
+    setVerBubble({ kind: 'checking' })
+    markUpdateSeen()
+    doCheckUpdate()
+  }, [verBubble, markUpdateSeen, doCheckUpdate])
+
+  // 点外部 / Esc 关闭气泡；卸载时清理定时器
+  useEffect(() => {
+    if (!verBubble) return
+    const onDown = (e) => {
+      if (!e.target.closest('.ver-wrap')) closeVerBubble()
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') closeVerBubble()
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [verBubble, closeVerBubble])
+
+  useEffect(
+    () => () => {
+      if (verBubbleTimerRef.current) clearTimeout(verBubbleTimerRef.current)
+    },
+    []
+  )
+
+  // 是否显示红点：远端版本高于当前版本，且用户还没看过这个版本
+  const hasUpdateDot = !!(
+    updateMeta.latest &&
+    updateMeta.current &&
+    compareVersion(updateMeta.latest, updateMeta.current) > 0 &&
+    updateMeta.seen !== updateMeta.latest
+  )
 
   const refreshSessions = async () => {
     try {
@@ -2055,6 +2302,39 @@ export default function App() {
     return off
   }, [])
 
+  // 启动就绪握手（设计 v1.4 §5.4）：首屏可完整展示 → ui:ready（一次性）。
+  // 判据：workspaceReady && settingsData && agents 门控（!agentsLoading || 无工作区 || 引擎错误 || 3s 上限）。
+  // 豁免理由：needsWorkspace/引擎失败路径 boot 期不会调用 loadAgents，agentsLoading 永不收敛。
+  // 双 rAF 与 400ms 定时器 race：隐藏窗 rAF 在个别 Electron 版本会停摆，不能把 happy path 押在 rAF 上
+  //（本机 33.4.11 实测隐藏态 rAF 正常：100 帧/602ms，双 rAF 12ms）。
+  useEffect(() => {
+    if (uiReadySentRef.current) return
+    if (!workspaceReady || !settingsData) return
+    const agentsOk = !agentsLoading || !workspace || !!engineError || agentsGateExpired
+    if (!agentsOk) {
+      const timer = setTimeout(() => setAgentsGateExpired(true), 3000)
+      return () => clearTimeout(timer)
+    }
+    uiReadySentRef.current = true
+    let done = false
+    const fire = () => {
+      if (done) return
+      done = true
+      try {
+        api.uiReady()
+      } catch (e) {
+        /* 握手失败忽略：主进程 20s 超时兜底 */
+      }
+    }
+    const t = setTimeout(fire, 400)
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        clearTimeout(t)
+        fire()
+      })
+    )
+  }, [workspaceReady, settingsData, agentsLoading, workspace, engineError, agentsGateExpired])
+
   // 拉取渲染层配置（app/app.config.json，经 config:get IPC）：覆盖隐藏列表与时长默认值
   // 提取为可复用函数：启动时与「配置」页保存后都会刷新（隐藏列表/时长即时生效）
   const applyRendererConfig = (c) => {
@@ -2261,7 +2541,7 @@ export default function App() {
     if (listStickRef.current) {
       followScrollToBottom(el)
       setShowNewHint(false)
-    } else {
+    } else if (!hintSuppressRef.current) {
       setShowNewHint(true)
     }
   }, [viewMessages, busy, followScrollToBottom])
@@ -2289,9 +2569,12 @@ export default function App() {
     lastScrollTopRef.current = cur
     if (el.scrollHeight - cur - el.clientHeight < 30) {
       listStickRef.current = true
+      hintSuppressRef.current = false
       setShowNewHint(false)
     } else if (cur < prev) {
       listStickRef.current = false
+      // 用户主动上滑接管：解除点击后的抑制，后续有新内容仍会正常提示
+      hintSuppressRef.current = false
     }
     dismissOutlineTip()
     updateOutlineActive()
@@ -2301,12 +2584,14 @@ export default function App() {
   const jumpToLatest = () => {
     const el = listRef.current
     if (!el) return
+    hintSuppressRef.current = true
     listStickRef.current = false
     setShowNewHint(false)
     animateScrollTop(
       el,
       () => el.scrollHeight - el.clientHeight,
       () => {
+        hintSuppressRef.current = false
         listStickRef.current = true
         el.scrollTop = el.scrollHeight
         lastScrollTopRef.current = el.scrollTop
@@ -2912,14 +3197,22 @@ export default function App() {
   }
 
   // 打开设置：切到整页设置并刷新数据（设置页常驻挂载，切走再回来保留未保存草稿）
-  const openSettings = async () => {
+  // tab：可选，指定进入后停留的页签（标题栏「去更新」会带 about）
+  const openSettings = async (tab) => {
     setPage('settings')
+    if (tab) setSettingsTabRequest({ tab, at: Date.now() })
     await loadModels()
     // 数据就绪后再首次挂载，避免挂载时用启动期的旧快照初始化表单
     setSettingsVisited(true)
     // 加载有效应用配置（默认值 + 用户覆盖层），供「配置」页表单展示
     api.getConfig().then(setAppConfig).catch(() => {})
   }
+
+  // 气泡里的「去更新」：关闭气泡并跳到 设置 · 关于（那里有下载/重启安装按钮）
+  const gotoAbout = useCallback(() => {
+    closeVerBubble()
+    openSettings('about')
+  }, [closeVerBubble, openSettings])
 
   // 设置页「取消」：回 Work，并弃掉未保存草稿（递增 key 重新挂载设置面板）
   const closeSettings = () => {
@@ -3071,7 +3364,7 @@ export default function App() {
     e.stopPropagation()
     const area = chatAreaRef.current
     if (!area) return
-    const max = Math.max(CHAT_COL_MIN, Math.min(CHAT_COL_MAX, area.clientWidth - CHAT_COL_GUTTER))
+    const max = chatColMaxOf(area.clientWidth)
     const base = Math.min(chatColW, max)
     const startX = e.clientX
     let latest = base
@@ -3096,6 +3389,23 @@ export default function App() {
     setChatColW(CHAT_COL_DEFAULT)
     saveChatColW(CHAT_COL_DEFAULT)
   }
+
+  // 窗口/对话区尺寸变化时按动态上限收敛列宽：宽屏可继续拉宽，小屏自动收回
+  useEffect(() => {
+    const clampNow = () => {
+      const area = chatAreaRef.current
+      if (!area) return
+      const max = chatColMaxOf(area.clientWidth)
+      setChatColW((w) => {
+        if (w <= max) return w
+        saveChatColW(max)
+        return max
+      })
+    }
+    clampNow()
+    window.addEventListener('resize', clampNow)
+    return () => window.removeEventListener('resize', clampNow)
+  }, [])
 
   // 拖拽调整输入区高度：向上拉变高（消息区自动腾出空间），最小高度读 CSS
   // （必须同时容纳圆角输入框与下方快捷键提示），最大不超过窗口一半
@@ -3557,6 +3867,15 @@ export default function App() {
             <Puzzle aria-hidden="true" />
             <span>Hub</span>
           </button>
+          <button
+            className={`nav-rail-btn${page === 'mcp' ? ' active' : ''}`}
+            onClick={() => goPage('mcp')}
+            title="MCP — 外部工具服务器"
+            aria-current={page === 'mcp' ? 'page' : undefined}
+          >
+            <Plug aria-hidden="true" />
+            <span>MCP</span>
+          </button>
         </nav>
         <div className="nav-rail-bottom">
           <button
@@ -3583,9 +3902,52 @@ export default function App() {
       <div className="app-stage">
         {/* 自绘标题栏：无边框窗口的拖拽区 + 窗口控制按钮 */}
         <header className="topbar titlebar" onDoubleClick={() => api.windowMaximize()}>
-          <div className="brand">
+            <div className="brand">
             XWork
-            {appInfo?.version ? <span className="brand-ver">{appInfo.version}</span> : null}
+            {appInfo?.version ? (
+              <span className="ver-wrap">
+                <button
+                  type="button"
+                  className="brand-ver"
+                  title="检查更新"
+                  aria-haspopup="dialog"
+                  aria-expanded={verBubble ? 'true' : 'false'}
+                  onClick={onVersionClick}
+                >
+                  {appInfo.version}
+                  {hasUpdateDot ? <span className="ver-dot" aria-hidden="true" /> : null}
+                </button>
+                {verBubble ? (
+                  <div className="update-bubble" role="status" aria-live="polite">
+                    {verBubble.kind === 'checking' ? (
+                      <>
+                        <span className="ub-spinner" aria-hidden="true" />
+                        <span className="ub-dim">检查更新…</span>
+                      </>
+                    ) : null}
+                    {verBubble.kind === 'latest' ? <span className="ub-text">已是最新版本</span> : null}
+                    {verBubble.kind === 'available' ? (
+                      <>
+                        <span className="ub-text">
+                          发现新版本 <b>{verBubble.version}</b>
+                        </span>
+                        <button type="button" className="ub-link" onClick={gotoAbout}>
+                          去更新
+                        </button>
+                      </>
+                    ) : null}
+                    {verBubble.kind === 'error' ? (
+                      <>
+                        <span className="ub-text">检查失败：{verBubble.message}</span>
+                        <button type="button" className="ub-link" onClick={onVersionClick}>
+                          重试
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                ) : null}
+              </span>
+            ) : null}
           </div>
           <div
             className="engine-status"
@@ -4006,7 +4368,9 @@ export default function App() {
               </div>
             </div>
           )}
-          <div className="list-area" ref={chatAreaRef}>
+          <div className={`list-area${busy ? ' busy' : ''}`} ref={chatAreaRef}>
+            {/* 滚动列：消息区 + 生成状态行；状态行放在滚动容器外，避免内容增长时上下跳动 */}
+            <div className="chat-scroll-wrap">
             <div className="message-list" ref={listRef} onScroll={onListScroll}>
               {!currentID && !busy && (
                 <div className="greeting">
@@ -4042,13 +4406,21 @@ export default function App() {
                   parentSid={isChildView ? childViewSid : currentID}
                 />
               ))}
-              {!isChildView && busy && (
-                <div className="busy-hint">
-                  {/* 统一由 busyHintText 生成：中文动作名；子智能体额外显示在等谁、在做什么
-                      （旧文案直接拼英文工具名，会出现「正在subagent」这种半截中文） */}
-                  {busyHintText(currentStep, stopping)}
-                </div>
-              )}
+            </div>
+            {!isChildView && busy && (
+              <div className={`busy-hint${!stopping && currentStep?.kind === 'writing' ? ' generating' : ''}`}>
+                {/* 统一由 busyHintText 生成：中文动作名；子智能体额外显示在等谁、在做什么
+                    （旧文案直接拼英文工具名，会出现「正在subagent」这种半截中文） */}
+                {!stopping && currentStep?.kind === 'writing' ? (
+                  <GeneratingHint />
+                ) : (
+                  <>
+                    <BusyHintIcon step={currentStep} stopping={stopping} />
+                    {busyHintText(currentStep, stopping)}
+                  </>
+                )}
+              </div>
+            )}
             </div>
             {!isChildView && (
               <div className="chat-col-resizers">
@@ -4105,7 +4477,7 @@ export default function App() {
             )}
             {showNewHint && (
               <button className="new-hint" onClick={jumpToLatest} title="回到最新内容">
-                ↓ 新消息
+                <ArrowDownToLine size={13} strokeWidth={2} aria-hidden="true" /> 新消息
               </button>
             )}
           </div>
@@ -4281,6 +4653,8 @@ export default function App() {
         ) : null}
         {page === 'tasks' ? (
           <TasksPage notify={setToast} setConfirm={setConfirm} settingsData={settingsData} workspace={workspace} />
+        ) : page === 'mcp' ? (
+          <McpPage workspace={workspace} onNotice={setToast} setConfirm={setConfirm} />
         ) : page === 'hub' ? (
           <section className="skill-hub-page">
             <div className="page-head">
@@ -4291,7 +4665,7 @@ export default function App() {
               </div>
               <div className="page-actions">
                 <button className="page-btn" onClick={openSkillHub} disabled={skillLoading}>
-                  刷新
+                  <RefreshCw size={14} strokeWidth={2} aria-hidden="true" /> 刷新
                 </button>
                 <button
                   className="page-btn primary"
@@ -4299,7 +4673,7 @@ export default function App() {
                   title={engineBusy ? 'XWork 正在工作，暂不能重启引擎' : undefined}
                   onClick={restartEngine}
                 >
-                  重启引擎
+                  <Power size={14} strokeWidth={2} aria-hidden="true" /> 重启引擎
                 </button>
               </div>
             </div>
@@ -4385,6 +4759,10 @@ export default function App() {
               onClose={closeSettings}
               onSave={saveSettings}
               onSaveConfig={saveAppConfig}
+              update={update}
+              onCheckUpdate={doCheckUpdate}
+              onMarkUpdateSeen={markUpdateSeen}
+              tabRequest={settingsTabRequest}
             />
           </div>
         ) : page === 'settings' ? (
@@ -4939,7 +5317,7 @@ function TasksPage({ notify, setConfirm, settingsData, workspace }) {
         </div>
         <div className="page-actions">
           <button className="page-btn primary" onClick={openCreate}>
-            新建任务
+            <Plus size={14} strokeWidth={2} aria-hidden="true" /> 新建任务
           </button>
         </div>
       </div>
@@ -5752,7 +6130,7 @@ function GroupCard({
             <button className="mg-edit" onClick={onEdit}>
               编辑
             </button>
-            <button className="mg-del" onClick={onRemove}>
+            <button className="mg-del" onClick={onRemove} title="删除该模型组（需二次确认）">
               删除
             </button>
           </div>
@@ -6307,7 +6685,7 @@ function StatsFooter({ updatedAt, loading, onRefresh }) {
 }
 
 // 设置面板：总览式（左侧导航 + 右侧内容），含「模型设置」「界面设置」「权限设置」「关于」
-function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo, appConfig, onThemeChange, onStreamRevealChange, onCloseActionChange, onNotifyTaskChange, onEffortChange, onClose, onSave, onSaveConfig }) {
+function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo, appConfig, onThemeChange, onStreamRevealChange, onCloseActionChange, onNotifyTaskChange, onEffortChange, onClose, onSave, onSaveConfig, update, onCheckUpdate, onMarkUpdateSeen, tabRequest }) {
   const [tab, setTab] = useState('model') // model | appearance | permission | config | stats | about
   const [statsRange, setStatsRange] = useState('year')
   const [statsData, setStatsData] = useState(null)
@@ -6349,35 +6727,58 @@ function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo,
   const [draft, setDraft] = useState({ ...EMPTY_DRAFT }) // 添加/编辑模型组草稿
   const [cardTest, setCardTest] = useState({}) // 卡片测试状态：groupId -> {status:'testing'|'ok'|'fail', error?}
   const [formTest, setFormTest] = useState(null) // 添加/编辑表单草稿测试状态（同一时刻只有一个表单）
-  const [bubble, setBubble] = useState(null) // 测试结果漂浮气泡：{top, right, status:'ok'|'fail', error?}
+  const [bubble, setBubble] = useState(null) // 测试结果漂浮气泡：{top, right, anchorCenterX, arrowSide, status:'ok'|'fail', error?}
   const bubbleTimer = useRef(null)
+  const bubbleRef = useRef(null) // 气泡 DOM：渲染后按真实几何把小尖角对准按钮中心
+  // 尖角定位放在 layout effect 里做：气泡宽度由内容决定，渲染前算不出来；
+  // 伪元素的 right 又是相对「padding box」计的，必须减去右边框再减半个尖角宽（7/2）。
+  // 直接写 CSS 变量，不触发重渲染。
+  useLayoutEffect(() => {
+    const el = bubbleRef.current
+    const anchor = bubble?.anchorEl
+    if (!el || !anchor || !anchor.isConnected) return
+    const br = el.getBoundingClientRect()
+    const tr = anchor.getBoundingClientRect()
+    const borderRight = parseFloat(getComputedStyle(el).borderRightWidth) || 0
+    const offset = br.right - borderRight - (tr.left + tr.width / 2) - 3.5
+    el.style.setProperty('--arrow-right', `${Math.round(offset)}px`)
+  }, [bubble])
+
+  // 删除确认气泡：点外部或 Esc 取消（保留“再点同一个删除按钮”作为重新定位，不当作取消）
+  useEffect(() => {
+    if (bubble?.kind !== 'confirm') return
+    const onDown = (e) => {
+      if (!e.target.closest('.test-bubble') && !e.target.closest('.mg-del')) setBubble(null)
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') setBubble(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [bubble])
   // 卸载时清理成功气泡的自动消失定时器
   useEffect(() => () => { if (bubbleTimer.current) clearTimeout(bubbleTimer.current) }, [])
-  // 检查更新状态机：idle | checking | available | downloading | downloaded | latest | error
-  const [update, setUpdate] = useState({ status: 'idle' })
-  // 订阅主进程推送的更新事件（update.*），驱动状态机
+  // 更新状态机（update）由 App 统一持有并通过 props 传入：标题栏版本号与「关于」页共用一份，
+  // 避免两处各自订阅 update.* 事件、各自请求，出现「标题栏说有新版本、关于页说已是最新」这类打架。
+
+  // 外部请求切页签（标题栏「去更新」→ 关于）：tabRequest 每次带时间戳，重复点击也能生效
   useEffect(() => {
-    const off = window.xwork.onEvent((evt) => {
-      if (!evt.type || !evt.type.startsWith('update.')) return
-      const t = evt.type.slice('update.'.length)
-      const p = evt.properties || {}
-      if (t === 'checking-for-update') setUpdate({ status: 'checking' })
-      else if (t === 'update-available') setUpdate({ status: 'available', version: p.version })
-      else if (t === 'update-not-available') setUpdate({ status: 'latest' })
-      else if (t === 'download-progress')
-        setUpdate((u) => ({ ...u, status: 'downloading', percent: Math.round(p.percent || 0) }))
-      else if (t === 'update-downloaded')
-        setUpdate((u) => ({ ...u, status: 'downloaded', version: p.version || u.version }))
-      else if (t === 'error') setUpdate({ status: 'error', message: p.message || '更新过程出错' })
-    })
-    return off
-  }, [])
-  // 手动检查更新；开发模式下主进程未启用 autoUpdater，返回 disabled 提示
-  const doCheckUpdate = async () => {
-    setUpdate({ status: 'checking' })
-    const r = await window.xwork.updateCheck()
-    if (!r.ok) setUpdate({ status: 'error', message: r.disabled ? '开发模式下不可用，请使用安装版验证' : r.error })
-  }
+    if (tabRequest?.tab) setTab(tabRequest.tab)
+  }, [tabRequest])
+
+  // 切页签时关闭漂浮气泡：它是 fixed 定位，不随页签内容一起消失
+  useEffect(() => {
+    setBubble(null)
+  }, [tab])
+
+  // 进入「关于」页即视为已查看新版本，清掉标题栏红点
+  useEffect(() => {
+    if (tab === 'about') onMarkUpdateSeen?.()
+  }, [tab, onMarkUpdateSeen])
   // ---- 统计页：首屏加载一次；此后仅手动刷新或整点/半点自动更新；切区间不刷新 ----
   const applyStatsRange = (rangeKey, d) => {
     statsCacheRef.current.set(rangeKey, d)
@@ -6522,12 +6923,38 @@ function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo,
   const resetDraft = () => setDraft({ ...EMPTY_DRAFT })
   const updateGroups = (updater) => setForm((f) => ({ ...f, modelGroups: updater(f.modelGroups || []) }))
   const removeGroup = (gi) => updateGroups((gs) => gs.filter((_, i) => i !== gi))
+
+  // 删除模型组：先弹气泡二次确认，确认后才真正从草稿列表移除（保存并生效时才落盘）。
+  // 气泡复用测试结果那套（同一位置算法与小尖角），只把内容换成确认文案。
+  const askRemoveGroup = (gi, e) => {
+    const g = (form.modelGroups || [])[gi]
+    if (!g) return
+    if (bubbleTimer.current) clearTimeout(bubbleTimer.current) // 取消可能存在的自动消失
+    const r = e.currentTarget.getBoundingClientRect()
+    const below = window.innerHeight - r.bottom > 120
+    setBubble({
+      kind: 'confirm',
+      groupId: g.id,
+      top: below ? r.bottom + 8 : undefined,
+      bottom: below ? undefined : window.innerHeight - r.top + 8,
+      right: Math.max(8, window.innerWidth - r.right),
+      anchorEl: e.currentTarget,
+      arrowSide: below ? 'top' : 'bottom'
+    })
+  }
+  // 确认删除：按 id 过滤（用下标的话，确认期间列表变动会删错组）
+  const confirmRemoveGroup = () => {
+    const gid = bubble?.groupId
+    if (gid) updateGroups((gs) => gs.filter((x) => x.id !== gid))
+    setBubble(null)
+  }
   // 开始添加：关闭编辑，清空草稿
   const startAdd = () => {
     setAdding(true)
     setEditing(null)
     resetDraft()
     setFormTest(null)
+    setBubble(null) // 关掉可能残留的测试/删除确认气泡
   }
   // 开始编辑：关闭添加，草稿预填该组数据（apiKey 留空 = 保存时保留原值）
   const startEdit = (gi) => {
@@ -6537,12 +6964,14 @@ function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo,
     setEditing(gi)
     setDraft({ name: g.name, baseURL: g.baseURL, apiKey: '', modelsText: g.models.join('\n') })
     setFormTest(null)
+    setBubble(null)
   }
   const cancelForm = () => {
     setAdding(false)
     setEditing(null)
     resetDraft()
     setFormTest(null)
+    setBubble(null)
   }
   // 在测试按钮附近弹出结果气泡：成功自动消失，失败手动关闭（✕）
   const showBubble = (anchor, result) => {
@@ -6550,9 +6979,14 @@ function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo,
     // 下方空间不足时改为在按钮上方弹出
     const below = window.innerHeight - r.bottom > 120
     setBubble({
+      kind: 'result',
       top: below ? r.bottom + 8 : undefined,
       bottom: below ? undefined : window.innerHeight - r.top + 8,
       right: Math.max(8, window.innerWidth - r.right),
+      // 存锚点元素而不是坐标：按钮在「测试中 → 结果」之间宽度会变（文案/图标切换），
+      // 用渲染后的真实矩形才能把尖角准确指回按钮中心。
+      anchorEl: anchor,
+      arrowSide: below ? 'top' : 'bottom', // 气泡在按钮下方 → 尖角朝上；在上方 → 朝下
       status: result.ok ? 'ok' : 'fail',
       error: result.error || '',
       text: result.text || ''
@@ -6575,13 +7009,21 @@ function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo,
       showBubble(anchor, { ok: false, error: '复制失败：' + err.message })
     }
   }
-  // 测试连接：卡片测已保存配置（key 由主进程解密）；表单测当前草稿（未保存的 baseURL/key）
+  // 测试连接：卡片测当前表单里的这组配置（可能是刚添加、尚未保存的草稿）
+  // 为什么不能只传 groupId：主进程按 id 查的是「已保存」的设置，未保存的新组查不到，
+  // 旧实现会直接返回「模型组不存在」。这里把草稿 baseURL/key 一并带上：
+  //   · 已保存组：apiKey 是掩码（MASK）→ 传空，主进程按 groupId 解密回退
+  //   · 未保存组：apiKey 是用户刚输入的真实值 → 直接用于测试
   const runCardTest = async (g, e) => {
     if ((cardTest[g.id] || {}).status === 'testing') return
     const anchor = e.currentTarget
     setCardTest((m) => ({ ...m, [g.id]: { status: 'testing' } }))
     try {
-      const r = await window.xwork.modelTest({ groupId: g.id })
+      const r = await window.xwork.modelTest({
+        groupId: g.id,
+        baseURL: g.baseURL,
+        apiKey: isMaskedApiKey(g.apiKey) ? '' : g.apiKey
+      })
       const result = r && r.ok ? { ok: true } : { ok: false, error: (r && r.error) || '连接失败' }
       setCardTest((m) => ({ ...m, [g.id]: result.ok ? { status: 'ok' } : { status: 'fail', error: result.error } }))
       showBubble(anchor, result)
@@ -6728,7 +7170,7 @@ function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo,
                       formTest={formTest}
                       onFormTest={runFormTest}
                       onEdit={() => startEdit(gi)}
-                      onRemove={() => removeGroup(gi)}
+                      onRemove={(e) => askRemoveGroup(gi, e)}
                       onCancel={cancelForm}
                       onSubmit={confirmEdit}
                     />
@@ -6974,11 +7416,19 @@ function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo,
                   <img className="about-logo" src={ABOUT_LOGO} alt="XWork" />
                   <div className="about-id">
                     <div className="about-name">{appInfo?.name || 'XWork'}</div>
-                    <div className="about-ver">版本 {appInfo?.version || '—'}</div>
+                    <div className="about-ver">
+                      版本 {appInfo?.version || '—'}
+                      {/* 标题栏红点的「关于」页呼应：静默周检发现新版本时这里也顶一个标记 */}
+                      {update.status === 'available' || update.status === 'downloaded' ? (
+                        <span className="about-new-badge" title={update.version ? `最新版本 v${update.version}` : undefined}>
+                          有新版本{update.version ? ` ${update.version}` : ''}
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                   <div className="about-update" title={update.status === 'error' ? update.message : undefined}>
                     {update.status === 'idle' && (
-                      <button className="about-update-btn accent" onClick={doCheckUpdate}>
+                      <button className="about-update-btn accent" onClick={onCheckUpdate}>
                         检查更新
                       </button>
                     )}
@@ -7021,7 +7471,7 @@ function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo,
                     {update.status === 'error' && (
                       <>
                         <span className="about-update-hint" title={update.message}>{update.message}</span>
-                        <button className="about-update-btn" onClick={doCheckUpdate}>
+                        <button className="about-update-btn" onClick={onCheckUpdate}>
                           重试
                         </button>
                       </>
@@ -7219,22 +7669,34 @@ function SettingsPanel({ data, active, engineBusy, theme, streamReveal, appInfo,
       {/* 测试连接结果漂浮气泡：跟随测试按钮弹出；成功自动消失，失败手动关闭 */}
       {bubble && (
         <div
-          className={`test-bubble ${bubble.status}${bubble.leaving ? ' leaving' : ''}`}
+          ref={bubbleRef}
+          className={`test-bubble${bubble.kind === 'confirm' ? ' confirm' : ` ${bubble.status}`}${bubble.leaving ? ' leaving' : ''} arrow-${bubble.arrowSide || 'top'}`}
           style={{ top: bubble.top, bottom: bubble.bottom, right: bubble.right }}
-          role="status"
+          role={bubble.kind === 'confirm' ? 'dialog' : 'status'}
         >
-          <span>
-            {bubble.status === 'ok' ? (
-              <CheckCircle2 size={13} strokeWidth={2} aria-hidden="true" />
-            ) : (
-              <XCircle size={13} strokeWidth={2} aria-hidden="true" />
-            )}
-            {bubble.status === 'ok' ? bubble.text || '连接正常' : bubble.error || '连接失败'}
-          </span>
-          {bubble.status === 'fail' && (
-            <button className="test-bubble-close" onClick={() => setBubble(null)} title="关闭">
-              <X size={12} strokeWidth={1.8} aria-hidden="true" />
-            </button>
+          {bubble.kind === 'confirm' ? (
+            <span className="test-text">
+              <button type="button" className="ub-link" onClick={confirmRemoveGroup}>
+                确认删除
+              </button>
+              这个模型组吗?
+            </span>
+          ) : (
+            <>
+              {bubble.status === 'ok' ? (
+                <CheckCircle2 className="test-ico ok" size={14} strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <XCircle className="test-ico fail" size={14} strokeWidth={2} aria-hidden="true" />
+              )}
+              <span className="test-text">
+                {bubble.status === 'ok' ? bubble.text || '连接正常' : bubble.error || '连接失败'}
+              </span>
+              {bubble.status === 'fail' && (
+                <button className="test-bubble-close" onClick={() => setBubble(null)} title="关闭">
+                  <X size={12} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+              )}
+            </>
           )}
         </div>
       )}

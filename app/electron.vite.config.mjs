@@ -17,6 +17,8 @@ export default defineConfig({
           engine: resolve(dir, 'src/main/engine.js'),
           bridge: resolve(dir, 'src/main/bridge.js'),
           settings: resolve(dir, 'src/main/settings.js'),
+          mcp: resolve(dir, 'src/main/mcp.js'),
+          splash: resolve(dir, 'src/main/splash.js'),
           logger: resolve(dir, 'src/main/logger.js'),
           config: resolve(dir, 'src/main/config.js'),
           undo: resolve(dir, 'src/main/undo.js'),
@@ -32,8 +34,27 @@ export default defineConfig({
       }
     }
   },
-  preload: {},
+  preload: {
+    build: {
+      rollupOptions: {
+        // 双入口：主窗口 preload + splash 最小 preload（两者不得共享本地模块，sandbox 约束）
+        input: {
+          index: resolve(dir, 'src/preload/index.js'),
+          splash: resolve(dir, 'src/preload/splash.js')
+        }
+      }
+    }
+  },
   renderer: {
-    plugins: [react()]
+    plugins: [react()],
+    build: {
+      rollupOptions: {
+        // 双入口：主界面 + splash 静态页（不引 React）
+        input: {
+          index: resolve(dir, 'src/renderer/index.html'),
+          splash: resolve(dir, 'src/renderer/splash.html')
+        }
+      }
+    }
   }
 })

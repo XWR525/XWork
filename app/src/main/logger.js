@@ -118,6 +118,8 @@ function init() {
   } catch {
     candidates = []
   }
+  // 测试隔离（设计 v1.4 §5.8）：XWORK_LOG_DIR 优先，验收按 bootId 过滤避免跨会话串扰
+  if (process.env.XWORK_LOG_DIR) candidates.unshift(process.env.XWORK_LOG_DIR)
   for (const dir of candidates) {
     try {
       fs.mkdirSync(dir, { recursive: true })

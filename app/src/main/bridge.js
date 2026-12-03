@@ -554,9 +554,84 @@ class Bridge {
   //   ② 冷态可耗时 **72.4 s**（热态 378–666 ms），故必须带超时，否则会长时间阻塞 workspace:switch；
   //   ③ 客户端 abort **不能阻止**服务端清空：实测响应返回后约 2 s 注册表才被清空、约 4 s 恢复。
   //      因此"超时"只意味着**结果未知**（调用方不得据此判定业务失败，见 index.js 的降级处理）。
-  async locationReload() {
-    await this._req('POST', '/api/location/reload', {}, { timeoutMs: RELOAD_TIMEOUT_MS })
+  async locationReload(timeoutMs = RELOAD_TIMEOUT_MS) {
+    await this._req('POST', '/api/location/reload', {}, { timeoutMs })
     return true
+  }
+
+  // ---- MCP（功能设计文档/MCP功能设计.md §2.2）----
+  // 列表：{ location, data:[{name,status:{status,error?}}] }
+  async mcpList(directory) {
+    const q = directory ? '?' + locationQuery(directory) : ''
+    return await this._req('GET', '/api/mcp' + q, undefined, directory ? { expectDirectory: directory } : {})
+  }
+
+  // 资源目录：{ location, data:{resources,templates} }
+  async mcpResources(directory) {
+    const q = directory ? '?' + locationQuery(directory) : ''
+    return await this._req('GET', '/api/mcp/resource' + q, undefined, directory ? { expectDirectory: directory } : {})
+  }
+
+  async mcpConnect(name, directory) {
+    const q = directory ? '?' + locationQuery(directory) : ''
+    return await this._req('POST', '/api/experimental/mcp/' + encodeURIComponent(name) + '/connect' + q, undefined, {
+      timeoutMs: 10_000
+    })
+  }
+
+  async mcpDisconnect(name, directory) {
+    const q = directory ? '?' + locationQuery(directory) : ''
+    return await this._req('POST', '/api/experimental/mcp/' + encodeURIComponent(name) + '/disconnect' + q, undefined, {
+      timeoutMs: 10_000
+    })
+  }
+
+  // 运行时新增（不落盘；持久化由 XWork 写 opencode.json 负责）
+  async mcpAdd(name, config, directory) {
+    const q = directory ? '?' + locationQuery(directory) : ''
+    return await this._req(
+      'PUT',
+      '/api/experimental/mcp/' + encodeURIComponent(name) + q,
+      { config },
+      { timeoutMs: 10_000 }
+    )
+  }
+
+  async mcpRemove(name, directory) {
+    const q = directory ? '?' + locationQuery(directory) : ''
+    return await this._req('DELETE', '/api/experimental/mcp/' + encodeURIComponent(name) + q, undefined, {
+      timeoutMs: 10_000
+    })
+  }
+
+  // 等 MCP 就绪：轮询列表，直到每个 name 进入终态（connected/failed/needs_auth）或超时
+  // 注意：reload 有约 2–4s 的窗口期，期间列表为空；不能只看 reload 返回
+  async waitForMcpReady(names, directory, timeoutMs = 15_000) {
+    const wanted = (names || []).filter(Boolean)
+    if (!wanted.length) return { ok: true, pending: [] }
+    const terminal = new Set(['connected', 'failed', 'needs_auth', 'disabled'])
+    const deadline = Date.now() + timeoutMs
+    let last = []
+    while (Date.now() < deadline) {
+      try {
+        last = (await this.mcpList(directory)) || []
+      } catch {
+        last = []
+      }
+      const map = new Map(last.map((s) => [s.name, s.status?.status]))
+      const pending = wanted.filter((n) => !terminal.has(map.get(n)))
+      if (!pending.length) return { ok: true, pending: [], servers: last }
+      await new Promise((r) => setTimeout(r, 300))
+    }
+    const map = new Map(last.map((s) => [s.name, s.status?.status]))
+    return { ok: false, pending: wanted.filter((n) => !terminal.has(map.get(n))), servers: last }
+  }
+
+  // 待处理权限请求（用于「应用配置会取消等待中的确认」提示）
+  async listPermissionRequests(directory) {
+    const q = directory ? '?' + locationQuery(directory) : ''
+    const rows = await this._req('GET', '/api/permission/request' + q, undefined, directory ? { expectDirectory: directory } : {})
+    return Array.isArray(rows) ? rows : []
   }
 
   // 引擎当前已加载的配置文档清单（[{type:'document', path, info:<解析后的配置>}]）——用于热重载后校验生效。
@@ -1006,6 +1081,15 @@ class Bridge {
         break
       case 'session.revert.committed':
         out.push({ type: 'session.revert.committed', properties: d })
+        break
+      case 'mcp.status.changed':
+      case 'mcp.resources.changed':
+      case 'mcp.tools.changed':
+        // location 在事件顶层（实测 {id,created,type,location,data}），data 只有 server
+        out.push({
+          type,
+          properties: { server: d.server || '', location: evt?.location?.directory || '' }
+        })
         break
       default:
         // 其余 V2 事件（inbox/usage/retry/资源同步/location/shell 等）渲染层与任务引擎均不消费，丢弃
